@@ -1,0 +1,7 @@
+*.class
+*.out
+*.err
+*.log
+*.zip
+.vscode/
+.idea/
