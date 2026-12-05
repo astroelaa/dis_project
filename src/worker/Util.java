@@ -1,3 +1,5 @@
+package worker;
+
 import java.security.MessageDigest;
 
 public class Util {

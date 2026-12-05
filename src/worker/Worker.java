@@ -1,8 +1,11 @@
+package worker;
+
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+
 
 public class Worker {
     static volatile boolean globalCancelled = false;
