@@ -1,3 +1,5 @@
+package worker;
+
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
@@ -7,7 +9,8 @@ import java.util.concurrent.atomic.*;
 public class Worker {
     static volatile boolean globalCancelled = false;
     static volatile boolean notFound = false;
-
+    static final long HEARTBEAT_INTERVAL_MS = 1000;
+    static volatile long abortReceivedAtNanos = 0;
     public static void main(String[] args) throws Exception {
         String host = args[0];
         int port = Integer.parseInt(args[1]);
@@ -28,10 +31,36 @@ public class Worker {
             targetHash = args[5];
         }
 
+        globalCancelled = false;
+        notFound = false;
+
         Socket socket = new Socket(host, port);
         BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
         PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
-        out.println("HELLO " + name);
+        Object outputLock = new Object();
+        send(out, outputLock, "HELLO " + name);
+        final String workerName = name;
+
+        ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "worker-heartbeat-" + workerName);
+            t.setDaemon(true);
+            return t;
+        });
+        boolean disableHeartbeat =
+                Boolean.getBoolean("worker.disableHeartbeat");
+
+        if (disableHeartbeat) {
+            System.out.println("TEST MODE: Heartbeat disabled, TCP connection remains open.");
+        }
+
+        heartbeatScheduler.scheduleAtFixedRate(
+                () -> {
+                    if (!disableHeartbeat) {
+                        send(out, outputLock, "HEARTBEAT");
+                    }
+                },
+                0, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS
+        );
 
         BlockingQueue<String> incoming = new LinkedBlockingQueue<>();
         Thread reader = new Thread(() -> {
@@ -39,14 +68,18 @@ public class Worker {
                 String line;
                 while ((line = in.readLine()) != null) {
                     if (line.equals("ABORT")) {
+                        abortReceivedAtNanos = System.nanoTime();
                         globalCancelled = true;
+                        System.out.println("ABORT received from Coordinator.");
                     } else if (line.equals("NOTFOUND")) {
                         globalCancelled = true;
                         notFound = true;
+                    } else if (line.startsWith("ERROR ")) {
+                        globalCancelled = true;
                     }
                     incoming.put(line);
                 }
-            } catch (Exception e) {
+            } catch (Exception ignored) {
             } finally {
                 globalCancelled = true;
                 incoming.offer("ABORT");
@@ -55,36 +88,61 @@ public class Worker {
         reader.setDaemon(true);
         reader.start();
 
-        while (!globalCancelled) {
-            out.println("READY");
-            String msg = incoming.take();
+        try {
+            while (!globalCancelled) {
+                send(out, outputLock, "READY");
+                String msg = incoming.take();
 
-            if (msg.equals("ABORT")) break;
-            if (msg.equals("DONE")) {
-                Thread.sleep(2000);
-                continue;
+                if (msg.equals("ABORT")) break;
+                if (msg.equals("NOTFOUND")) break;
+                if (msg.equals("DONE")) {
+                    Thread.sleep(2000);
+                    continue;
+                }
+                if (msg.startsWith("ERROR ")) {
+                    System.err.println("Coordinator rejected this worker: " + msg);
+                    break;
+                }
+
+                String[] parts = msg.split(" ");
+                if (parts.length != 5 || !parts[0].equals("TASK")) continue;
+
+                long id = Long.parseLong(parts[1]);
+                long generation = Long.parseLong(parts[2]);
+                long from = Long.parseLong(parts[3]);
+                long to = Long.parseLong(parts[4]);
+
+                String found = searchRange(from, to, length, charset, targetHash);
+
+                if (found != null) {
+                    send(out, outputLock, "RESULT " + id + " " + generation + " FOUND " + found);
+                    System.out.println("FOUND PASSWORD: " + found);
+                    break;
+                } else if (!globalCancelled) {
+                    send(out, outputLock, "RESULT " + id + " " + generation + " NOTFOUND");
+                }
             }
+        } finally {
+            if (abortReceivedAtNanos != 0) {
+                long elapsedMs =
+                        TimeUnit.NANOSECONDS.toMillis(
+                                System.nanoTime() - abortReceivedAtNanos
+                        );
 
-            String[] parts = msg.split(" ");
-            if (!parts[0].equals("TASK")) continue;
-
-            long id = Long.parseLong(parts[1]);
-            long from = Long.parseLong(parts[2]);
-            long to = Long.parseLong(parts[3]);
-
-            String found = searchRange(from, to, length, charset, targetHash);
-
-            if (found != null) {
-                out.println("RESULT " + id + " FOUND " + found);
-                System.out.println("FOUND PASSWORD: " + found);
-                break;
-            } else if (!globalCancelled) {
-                out.println("RESULT " + id + " NOTFOUND");
+                System.out.println("Global cancellation completed in "
+                        + elapsedMs + " ms");
             }
+            heartbeatScheduler.shutdownNow();
+            try { socket.close(); } catch (IOException ignored) {}
         }
 
         if (notFound) System.out.println("Search exhausted - NOT FOUND");
-        socket.close();
+    }
+
+    static void send(PrintWriter out, Object lock, String message) {
+        synchronized (lock) {
+            out.println(message);
+        }
     }
 
     static String searchRange(long from, long to, int length, String charset, String targetHash) throws Exception {
@@ -112,7 +170,7 @@ public class Worker {
                             break;
                         }
                     }
-                } catch (Exception e) {
+                } catch (Exception ignored) {
                 } finally {
                     latch.countDown();
                 }
