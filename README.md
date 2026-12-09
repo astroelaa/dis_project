@@ -1,101 +1,87 @@
-# Distributed SHA-256 Hash Cracker
-**Alexandria University — Faculty of Science**  
-**Distributed Systems (Fall 2026-2027)**
+# Parallel & Distributed SHA-256 Search
 
-A fault-tolerant, parallel and distributed SHA-256 brute-force cracker implemented in Java using TCP sockets and multi-core thread pools.
+Alexandria University · Distributed Systems · Fall 2026–2027
 
----
+This Java 17 project searches a fixed-length candidate space using one coordinator and one or more workers. Each worker uses its local CPU cores. Workers connect to the coordinator over TCP, ask for chunks, report progress, and stop when a match is found.
 
-## Architecture Overview
+## Run on three physical PCs
 
-The system uses a **Master-Worker (Coordinator-Worker)** architecture designed to run across 3 physical machines:
-* **1 Coordinator (Master Node):** Partitions the keyspace ($N^L$ space) into discrete chunks, tracks chunk leases (fault tolerance), distributes tasks dynamically, and broadcasts global cancellation signals.
-* **2 Workers (Compute Nodes):** Connect over the local network, partition assigned chunks across all available local CPU cores via `ExecutorService`, maintain thread-safe independent `MessageDigest` instances, and listen asynchronously for `ABORT` / `NOTFOUND` commands on a dedicated socket reader thread.
+Use one PC as the coordinator and two separate PCs as workers. All three computers must be on the same reachable LAN or Wi-Fi network. Do not use localhost on a worker PC: `localhost` means that worker PC itself.
 
-```
-                     +---------------------------------------+
-                     |          Coordinator (PC 1)           |
-                     |   Chunk Queue + Lease Heartbeats      |
-                     +-------------------▲-------------------+
-                                         │
-                         +---------------+---------------+
-                         │                               │
-                TCP Port 50000                  TCP Port 50000
-                         │                               │
-            +------------▼-----------+      +------------▼-----------+
-            |    Worker 1 (PC 2)     |      |    Worker 2 (PC 3)     |
-            | Multi-threaded Engine  |      | Multi-threaded Engine  |
-            +------------------------+      +------------------------+
+### 1. Prepare each PC
+
+Install JDK 17 or newer. Copy or clone the same project version to all PCs. In PowerShell, from the project folder on each PC, compile:
+
+```powershell
+javac -encoding UTF-8 -d out (Get-ChildItem -Recurse src -Filter *.java | ForEach-Object { $_.FullName })
 ```
 
----
+### 2. Start the coordinator on PC 1
 
-## Network Protocol
+Use the medium standard vector (`z9x2a`) for the demo. From PC 1's project folder, run:
 
-Plain text commands over TCP sockets:
-
-| Direction | Command | Description |
-| :--- | :--- | :--- |
-| **Worker $\rightarrow$ Coord** | `HELLO <name>` | Dynamic worker registration on connect |
-| **Worker $\rightarrow$ Coord** | `READY` | Request a new search chunk |
-| **Coord $\rightarrow$ Worker** | `TASK <id> <from> <to>` | Numeric search range assignment |
-| **Worker $\rightarrow$ Coord** | `RESULT <id> FOUND <str>` | Match discovered |
-| **Worker $\rightarrow$ Coord** | `RESULT <id> NOTFOUND` | Assigned chunk yielded no match |
-| **Coord $\rightarrow$ Worker** | `ABORT` | Broadcast: halt all computation in < 1 second |
-| **Coord $\rightarrow$ Worker** | `NOTFOUND` | Broadcast: entire keyspace exhausted, exit cleanly |
-| **Coord $\rightarrow$ Worker** | `DONE` | No chunks available right now, retry shortly |
-
----
-
-## Compilation
-
-On any machine with JDK 17+ installed:
-
-```bash
-javac Util.java Worker.java Coordinator.java
+```powershell
+java -cp out coordinator.Coordinator 4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f abcdefghijklmnopqrstuvwxyz0123456789 5 50000 50001
 ```
 
----
+Find PC 1's LAN IPv4 address with `ipconfig`. Allow inbound TCP ports `50000` (workers) and `50001` (dashboard) through PC 1's firewall on the Private network. If the team Wi-Fi uses client isolation or a guest network, use another network where the PCs can reach each other.
 
-## Execution Guide (3 Physical Devices)
+### 3. Start one worker on each other PC
 
-### 1. Start the Coordinator (PC 1)
-```bash
-java Coordinator <TARGET_HASH> [CHARSET] [LENGTH] [PORT]
-```
-*Example (running target `z9x2a` on port 50000):*
-```bash
-java Coordinator 4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f abcdefghijklmnopqrstuvwxyz0123456789 5 50000
+Replace `192.168.1.50` with PC 1's LAN IPv4 address. Run one command per worker, using a different name for each:
+
+```powershell
+java -cp out worker.Worker 192.168.1.50 50000 worker1 abcdefghijklmnopqrstuvwxyz0123456789 5 4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f
 ```
 
-### 2. Start Worker 1 (PC 2)
-```bash
-java Worker <COORDINATOR_IP> 50000 worker1 abcdefghijklmnopqrstuvwxyz0123456789 5 <TARGET_HASH>
+```powershell
+java -cp out worker.Worker 192.168.1.50 50000 worker2 abcdefghijklmnopqrstuvwxyz0123456789 5 4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f
 ```
 
-### 3. Start Worker 2 (PC 3)
-```bash
-java Worker <COORDINATOR_IP> 50000 worker2 abcdefghijklmnopqrstuvwxyz0123456789 5 <TARGET_HASH>
-```
+Every worker must use the same target hash, character set, and length as the coordinator. The coordinator rejects a worker with different search settings. The expected result is `z9x2a`.
 
----
+### 4. Open the dashboard
 
-## Standard Test Vectors
+On any PC on the same network, open `http://192.168.1.50:50001` using PC 1's IP. The dashboard shows coordinator state, connected workers, each worker's address and health, available cores, live hashes per second, heartbeat age, and keyspace progress. Progress and throughput update with worker heartbeats, about once per second.
 
-Verified against the course specification:
+The coordinator window should show workers connecting and chunks being assigned. Once any worker finds the password, the coordinator broadcasts `ABORT`; the workers stop their local search threads and exit.
 
-| Test Case | Length | Target Hash | Plaintext | Status |
-| :--- | :---: | :--- | :---: | :---: |
-| **Lower bound** | 5 | `ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2` | `aaaaa` | **PASSED** |
-| **Medium run** | 5 | `4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f` | `z9x2a` | **PASSED** |
-| **Upper bound** | 5 | `fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145` | `99999` | **PASSED** |
-| **Exhaustion** | 5 | `0000000000000000000000000000000000000000000000000000000000000000` | `NOT_FOUND` | **PASSED** |
-| **Fault Tolerance** | 5 | Mid-chunk process termination (`kill -9`) | `acff2` | **PASSED** |
+## How the program works
 
----
+1. The coordinator maps every candidate to an integer index from `0` through `N^L - 1`, where `N` is the character-set size and `L` is the password length.
+2. It divides the indexes into half-open ranges, each up to 500,000 candidates. A worker sends `READY`; the coordinator assigns the next available range.
+3. The worker splits that range across its available CPU cores. Each search thread owns its own `MessageDigest`, converts indexes back to strings, and compares SHA-256 hashes.
+4. Workers send a heartbeat every second. It includes health, throughput, active chunk ID, and candidates checked in that chunk.
+5. A completed range is reported as `NOTFOUND`. A matching candidate is reported as `FOUND`; the coordinator verifies it and broadcasts `ABORT`.
+6. If a worker disconnects, the coordinator requeues its unfinished range. A generation number changes when the range is reassigned, so an old result cannot complete a newer assignment.
 
-## Key Features
+## Useful protocol messages
 
-1. **Thread-Safe Multi-core Execution:** Each compute thread allocates its own `MessageDigest` instance to eliminate lock contention.
-2. **Sub-second Global Cancellation:** Background socket reader thread listens continuously for `ABORT`/`NOTFOUND` signals while compute threads poll the cancellation flag every 4,096 iterations.
-3. **Fault Tolerance:** 20-second lease timeout automatically reclaims and re-queues orphaned chunks if a worker disconnects or crashes mid-computation.
+| Direction | Message | Meaning |
+| --- | --- | --- |
+| Worker → coordinator | `HELLO <name> <cores> <length> <hash> <base64-charset>` | Register and confirm matching search settings |
+| Worker → coordinator | `READY` | Request a range |
+| Coordinator → worker | `TASK <id> <generation> <from> <to>` | Search indexes in `[from, to)` |
+| Worker → coordinator | `HEARTBEAT <cores> <hps> <chunkId> <checked>` | Health, throughput, and active progress; `chunkId` is `-1` while idle |
+| Worker → coordinator | `RESULT <id> <generation> NOTFOUND` | Range completed without a match |
+| Worker → coordinator | `RESULT <id> <generation> FOUND <password>` | Candidate found |
+| Coordinator → workers | `ABORT` / `NOTFOUND` | Stop after a match / stop after full exhaustion |
+
+## Test vectors
+
+Use the default character set `abcdefghijklmnopqrstuvwxyz0123456789` and length `5`.
+
+| Case | Target hash | Expected result |
+| --- | --- | --- |
+| Lower bound | `ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2` | `aaaaa` |
+| Medium | `4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f` | `z9x2a` |
+| Upper bound | `fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145` | `99999` |
+| Exhaustion | 64 zeroes | `NOT FOUND` after searching the full space |
+
+The live course stress test and the required performance comparison must be run on the team's physical PCs. Local multi-process runs are useful for checking protocol behavior, but do not count as distinct physical nodes for grading.
+
+Local checks on 2026-12-09 passed for all four vectors, two-worker cancellation, dashboard live metrics, forced disconnect recovery, and heartbeat-timeout recovery. Recovery reassigned the failed range with generation 2. The physical cluster speedup and cancellation deadline still need to be measured on the team's PCs.
+
+## Current scope
+
+Implemented: parallel local search, dynamic chunk assignment, worker registration, heartbeats, worker failure recovery, global cancellation, configuration checks, and the monitoring dashboard. The optional mobile-worker extension is not implemented.

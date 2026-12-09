@@ -2,7 +2,9 @@
 package coordinator.service;
 
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.Locale;
 
 public class ResultVerifier {
 
@@ -16,7 +18,7 @@ public class ResultVerifier {
             );
         }
 
-        this.targetHash = targetHash.trim();
+        this.targetHash = targetHash.trim().toLowerCase(Locale.ROOT);
     }
 
 
@@ -27,25 +29,11 @@ public class ResultVerifier {
         }
 
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-
-
-            byte[] hashBytes = md.digest(password.getBytes());
-
-            StringBuilder result = new StringBuilder();
-
-            for (byte b : hashBytes) {
-                result.append(String.format("%02x", b));
-            }
-
-            return result.toString().equals(targetHash);
-
-        } catch (NoSuchAlgorithmException e) {
-
-            throw new IllegalStateException(
-                    "SHA-256 algorithm is not available",
-                    e
-            );
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(password.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).equals(targetHash);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
         }
     }
 
