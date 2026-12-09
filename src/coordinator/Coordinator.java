@@ -11,6 +11,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Coordinator {
@@ -53,6 +54,7 @@ public class Coordinator {
 
     static final List<Chunk> chunks = Collections.synchronizedList(new ArrayList<>());
     static final Map<String, WorkerSession> workers = new ConcurrentHashMap<>();
+    static final List<String> events = new CopyOnWriteArrayList<>();
     static final HeartbeatMonitor heartbeatMonitor = new HeartbeatMonitor();
     static final ChunkRecoveryManager recoveryManager = new ChunkRecoveryManager(chunks);
     static final AtomicBoolean found = new AtomicBoolean(false);
@@ -65,6 +67,12 @@ public class Coordinator {
     static String configuredCharset;
     static int configuredLength;
     static String configuredHash;
+    static volatile long abortBroadcastNanos;
+
+    public static void recordEvent(String message) {
+        events.add(java.time.Instant.now() + " " + message);
+        if (events.size() > 300) events.remove(0);
+    }
 
     public static void main(String[] args) throws Exception {
         if (args.length < 1) {
@@ -133,6 +141,9 @@ public class Coordinator {
             if (!found.get() && !exhausted.get()) throw e;
         } finally {
             failureDetector.close();
+            // Leave the status API available briefly so browser recorders can capture
+            // a fast FOUND/EXHAUSTED result before the coordinator process exits.
+            if (found.get() || exhausted.get()) Thread.sleep(2500);
             if (dashboardServer != null) dashboardServer.close();
             for (WorkerSession session : workers.values()) session.close();
         }
@@ -170,6 +181,7 @@ public class Coordinator {
                 return;
             }
             heartbeatMonitor.register(workerId);
+            recordEvent("Connected worker " + workerId + " from " + socket.getRemoteSocketAddress());
             System.out.println("Connected: " + workerId + " from " + socket.getRemoteSocketAddress());
 
             String line;
@@ -184,6 +196,7 @@ public class Coordinator {
                     }
                     case "READY" -> assignNextChunk(session);
                     case "RESULT" -> handleResult(workerId, line);
+                    case "ABORT_ACK" -> handleAbortAck(workerId, line);
                     default -> { }
                 }
             }
@@ -207,6 +220,7 @@ public class Coordinator {
         session.send("TASK " + chunk.id + " " + chunk.generation + " " + chunk.from + " " + chunk.to);
         System.out.println("Assigned chunk " + chunk.id + " (generation " + chunk.generation
                 + ") to " + session.workerId);
+        recordEvent("Assigned chunk " + chunk.id + " generation " + chunk.generation + " to " + session.workerId);
     }
 
     private static boolean workerConfigurationMatches(String[] helloParts) {
@@ -277,16 +291,20 @@ public class Coordinator {
             chunk.assigned = false;
             chunk.ownerWorkerId = null;
         }
+        recordEvent("Completed chunk " + chunkId + " generation " + generation + " by " + workerId);
 
         if (resultType.equals("FOUND")) {
             foundPlaintext = parts[4];
             found.set(true);
+            abortBroadcastNanos = System.nanoTime();
+            recordEvent("FOUND " + foundPlaintext + "; ABORT broadcast started");
             broadcast("ABORT");
             closeServer();
             return;
         }
         if (allChunksDone()) {
             exhausted.set(true);
+            recordEvent("EXHAUSTED: all chunks completed");
             broadcast("NOTFOUND");
             closeServer();
         }
@@ -300,6 +318,7 @@ public class Coordinator {
     }
 
     static void onWorkerStatusChanged(String workerId, WorkerStatus status) {
+        recordEvent("Worker " + workerId + " status " + status);
         System.out.println("Worker " + workerId + " status: " + status);
         if (status == WorkerStatus.FAILED) {
             WorkerSession session = workers.get(workerId);
@@ -323,12 +342,25 @@ public class Coordinator {
         }
     }
 
+    static void handleAbortAck(String workerId, String line) {
+        String[] parts = line.split(" ");
+        if (parts.length != 3 || abortBroadcastNanos == 0) return;
+        long workerElapsedMs;
+        try { workerElapsedMs = Long.parseLong(parts[2]); }
+        catch (NumberFormatException e) { return; }
+        long coordinatorElapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                System.nanoTime() - abortBroadcastNanos);
+        recordEvent("ABORT_ACK from " + workerId + ": local stop " + workerElapsedMs
+                + " ms; coordinator measured " + coordinatorElapsedMs + " ms from broadcast");
+    }
+
     static void failWorker(String workerId, WorkerSession expected, String reason) {
         if (!workers.remove(workerId, expected)) return;
         heartbeatMonitor.remove(workerId);
         expected.close();
         if (found.get() || exhausted.get()) return;
         int recovered = recoveryManager.recoverWorker(workerId);
+        recordEvent("Worker " + workerId + " failed (" + reason + "); recovered " + recovered + " chunk(s)");
         System.out.println("Worker " + workerId + " " + reason + ". Recovered chunks: " + recovered);
     }
 

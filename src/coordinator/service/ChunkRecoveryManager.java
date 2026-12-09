@@ -20,6 +20,7 @@ public class ChunkRecoveryManager {
                     chunk.assigned = false;
                     chunk.ownerWorkerId = null;
                     recovered++;
+                    Coordinator.recordEvent("Recovered chunk " + chunk.id + " from failed worker " + workerId);
                     System.out.println("Recovered chunk " + chunk.id
                             + " from failed worker " + workerId);
                 }
