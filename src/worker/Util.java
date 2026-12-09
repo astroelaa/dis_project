@@ -1,6 +1,8 @@
 package worker;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HexFormat;
 
 public class Util {
     static String indexToString(long index, int length, String alphabet) {
@@ -14,10 +16,6 @@ public class Util {
     }
 
     static String sha256Hex(MessageDigest md, String s) {
-        md.reset();
-        byte[] digest = md.digest(s.getBytes());
-        StringBuilder sb = new StringBuilder();
-        for (byte b : digest) sb.append(String.format("%02x", b));
-        return sb.toString();
+        return HexFormat.of().formatHex(md.digest(s.getBytes(StandardCharsets.UTF_8)));
     }
 }

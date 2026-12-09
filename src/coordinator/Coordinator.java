@@ -1,12 +1,14 @@
 package coordinator;
 
 import coordinator.service.ChunkRecoveryManager;
+import coordinator.service.ResultVerifier;
 import fault_tolerance.FailureDetector;
 import fault_tolerance.HeartbeatMonitor;
 import fault_tolerance.WorkerStatus;
 
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,6 +28,11 @@ public class Coordinator {
         final Socket socket;
         final PrintWriter out;
         final AtomicBoolean closed = new AtomicBoolean(false);
+        volatile int cores = 0;
+        volatile long hashesPerSecond = 0;
+        volatile long lastHeartbeatMillis = System.currentTimeMillis();
+        volatile long activeChunkId = -1;
+        volatile long chunkProgress = 0;
 
         WorkerSession(String workerId, Socket socket, PrintWriter out) {
             this.workerId = workerId;
@@ -52,11 +59,16 @@ public class Coordinator {
     static final AtomicBoolean exhausted = new AtomicBoolean(false);
     static volatile String foundPlaintext;
     static volatile ServerSocket serverSocket;
+    static volatile DashboardServer dashboardServer;
     static FailureDetector failureDetector;
+    static ResultVerifier resultVerifier;
+    static String configuredCharset;
+    static int configuredLength;
+    static String configuredHash;
 
     public static void main(String[] args) throws Exception {
         if (args.length < 1) {
-            System.out.println("Usage: java Coordinator <TARGET_HASH> [CHARSET] [LENGTH] [PORT]");
+            System.out.println("Usage: java -cp out coordinator.Coordinator <TARGET_HASH> [CHARSET] [LENGTH] [PORT] [DASHBOARD_PORT]");
             return;
         }
 
@@ -64,18 +76,41 @@ public class Coordinator {
         String charset = args.length > 1 ? args[1] : "abcdefghijklmnopqrstuvwxyz0123456789";
         int length = args.length > 2 ? Integer.parseInt(args[2]) : 5;
         int port = args.length > 3 ? Integer.parseInt(args[3]) : 50000;
+        int dashboardPort = args.length > 4 ? Integer.parseInt(args[4]) : 50001;
+        if (charset.isEmpty()) throw new IllegalArgumentException("CHARSET cannot be empty");
+        if (length <= 0) throw new IllegalArgumentException("LENGTH must be greater than zero");
+        if (targetHash == null || targetHash.trim().length() != 64) {
+            throw new IllegalArgumentException("TARGET_HASH must be a 64-character SHA-256 hex string");
+        }
+        if (!targetHash.matches("(?i)[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("TARGET_HASH must contain only hexadecimal characters");
+        }
+        resultVerifier = new ResultVerifier(targetHash);
+        configuredCharset = charset;
+        configuredLength = length;
+        configuredHash = targetHash.toLowerCase(Locale.ROOT);
 
         long total = 1;
-        for (int i = 0; i < length; i++) total *= charset.length();
+        for (int i = 0; i < length; i++) {
+            if (total > Long.MAX_VALUE / charset.length()) {
+                throw new IllegalArgumentException("Keyspace is too large for this implementation");
+            }
+            total *= charset.length();
+        }
 
         long id = 0;
-        for (long start = 0; start < total; start += CHUNK_SIZE) {
+        for (long start = 0; start < total;) {
             Chunk c = new Chunk();
             c.id = id++;
             c.from = start;
-            c.to = Math.min(total, start + CHUNK_SIZE);
+            c.to = total - start < CHUNK_SIZE ? total : start + CHUNK_SIZE;
             chunks.add(c);
+            start = c.to;
         }
+
+        dashboardServer = new DashboardServer(dashboardPort);
+        dashboardServer.start();
+        System.out.println("Dashboard available at http://localhost:" + dashboardPort);
 
         failureDetector = new FailureDetector(
                 heartbeatMonitor,
@@ -98,6 +133,7 @@ public class Coordinator {
             if (!found.get() && !exhausted.get()) throw e;
         } finally {
             failureDetector.close();
+            if (dashboardServer != null) dashboardServer.close();
             for (WorkerSession session : workers.values()) session.close();
         }
 
@@ -108,15 +144,26 @@ public class Coordinator {
     static void handleWorker(Socket socket) {
         WorkerSession session = null;
         try {
-            BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
+            BufferedReader in = new BufferedReader(new InputStreamReader(
+                    socket.getInputStream(), StandardCharsets.UTF_8));
+            PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
 
             String hello = in.readLine();
             if (hello == null || !hello.startsWith("HELLO ")) return;
-            String workerId = hello.substring(6).trim();
+            String[] helloParts = hello.split(" ");
+            String workerId = helloParts.length >= 2 ? helloParts[1].trim() : "";
             if (workerId.isEmpty()) return;
 
+            if (helloParts.length != 6 || !workerConfigurationMatches(helloParts)) {
+                out.println("ERROR SEARCH_CONFIGURATION_MISMATCH");
+                return;
+            }
+
             session = new WorkerSession(workerId, socket, out);
+            if (helloParts.length >= 3) {
+                try { session.cores = Integer.parseInt(helloParts[2]); }
+                catch (NumberFormatException ignored) { session.cores = 0; }
+            }
             WorkerSession existing = workers.putIfAbsent(workerId, session);
             if (existing != null) {
                 session.send("ERROR DUPLICATE_WORKER_ID");
@@ -127,27 +174,17 @@ public class Coordinator {
 
             String line;
             while ((line = in.readLine()) != null) {
-                if (found.get()) {
-                    session.send("ABORT");
-                    break;
-                }
-                if (exhausted.get()) {
-                    session.send("NOTFOUND");
-                    break;
-                }
+                if (found.get() || exhausted.get()) break;
 
-                if (line.equals("HEARTBEAT")) {
-                    heartbeatMonitor.heartbeat(workerId);
-                } else if (line.equals("READY")) {
-                    Chunk c = nextChunk(workerId);
-                    if (c == null) {
-                        session.send("DONE");
-                    } else {
-                        session.send("TASK " + c.id + " " + c.generation + " " + c.from + " " + c.to);
-                        System.out.println("Assigned chunk " + c.id + " (generation " + c.generation + ") to " + workerId);
+                String command = line.split(" ", 2)[0];
+                switch (command) {
+                    case "HEARTBEAT" -> {
+                        heartbeatMonitor.heartbeat(workerId);
+                        updateWorkerHeartbeat(workerId, line);
                     }
-                } else if (line.startsWith("RESULT ")) {
-                    handleResult(workerId, line);
+                    case "READY" -> assignNextChunk(session);
+                    case "RESULT" -> handleResult(workerId, line);
+                    default -> { }
                 }
             }
         } catch (IOException e) {
@@ -157,6 +194,29 @@ public class Coordinator {
         } finally {
             if (session != null) failWorker(session.workerId, session, "disconnected");
             else try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static void assignNextChunk(WorkerSession session) {
+        Chunk chunk = nextChunk(session.workerId);
+        if (chunk == null) {
+            session.send("DONE");
+            return;
+        }
+
+        session.send("TASK " + chunk.id + " " + chunk.generation + " " + chunk.from + " " + chunk.to);
+        System.out.println("Assigned chunk " + chunk.id + " (generation " + chunk.generation
+                + ") to " + session.workerId);
+    }
+
+    private static boolean workerConfigurationMatches(String[] helloParts) {
+        try {
+            int length = Integer.parseInt(helloParts[3]);
+            String hash = helloParts[4].toLowerCase(Locale.ROOT);
+            String charset = new String(Base64.getDecoder().decode(helloParts[5]), java.nio.charset.StandardCharsets.UTF_8);
+            return length == configuredLength && hash.equals(configuredHash) && charset.equals(configuredCharset);
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
@@ -197,6 +257,10 @@ public class Coordinator {
             System.out.println("Ignored malformed/unknown result from " + workerId + ": " + line);
             return;
         }
+        if (resultType.equals("FOUND") && !resultVerifier.verify(parts[4])) {
+            System.out.println("Ignored invalid password result from " + workerId);
+            return;
+        }
 
         Chunk chunk = null;
         synchronized (chunks) {
@@ -219,7 +283,9 @@ public class Coordinator {
             found.set(true);
             broadcast("ABORT");
             closeServer();
-        } else if (allChunksDone()) {
+            return;
+        }
+        if (allChunksDone()) {
             exhausted.set(true);
             broadcast("NOTFOUND");
             closeServer();
@@ -241,10 +307,27 @@ public class Coordinator {
         }
     }
 
+    static void updateWorkerHeartbeat(String workerId, String line) {
+        WorkerSession session = workers.get(workerId);
+        if (session == null) return;
+
+        String[] parts = line.split(" ");
+        if (parts.length != 5) return;
+        try {
+            session.cores = Integer.parseInt(parts[1]);
+            session.hashesPerSecond = Long.parseLong(parts[2]);
+            session.activeChunkId = Long.parseLong(parts[3]);
+            session.chunkProgress = Long.parseLong(parts[4]);
+            session.lastHeartbeatMillis = System.currentTimeMillis();
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
     static void failWorker(String workerId, WorkerSession expected, String reason) {
         if (!workers.remove(workerId, expected)) return;
         heartbeatMonitor.remove(workerId);
         expected.close();
+        if (found.get() || exhausted.get()) return;
         int recovered = recoveryManager.recoverWorker(workerId);
         System.out.println("Worker " + workerId + " " + reason + ". Recovered chunks: " + recovered);
     }

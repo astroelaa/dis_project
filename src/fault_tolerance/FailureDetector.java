@@ -40,12 +40,17 @@ public class FailureDetector implements AutoCloseable {
     private void evaluate(String workerId) {
         long elapsed = monitor.elapsedMillis(workerId);
         WorkerStatus current = monitor.getStatus(workerId);
-        WorkerStatus next = elapsed >= FAILED_AFTER_MS ? WorkerStatus.FAILED
-                : elapsed >= SUSPECTED_AFTER_MS ? WorkerStatus.SUSPECTED : WorkerStatus.ALIVE;
+        WorkerStatus next = statusFor(elapsed);
         if (next != current) {
             monitor.setStatus(workerId, next);
             listener.onStatusChanged(workerId, next);
         }
+    }
+
+    private WorkerStatus statusFor(long elapsedMillis) {
+        if (elapsedMillis >= FAILED_AFTER_MS) return WorkerStatus.FAILED;
+        if (elapsedMillis >= SUSPECTED_AFTER_MS) return WorkerStatus.SUSPECTED;
+        return WorkerStatus.ALIVE;
     }
 
     @Override

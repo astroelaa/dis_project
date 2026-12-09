@@ -3,6 +3,8 @@ package worker;
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -11,34 +13,43 @@ public class Worker {
     static volatile boolean notFound = false;
     static final long HEARTBEAT_INTERVAL_MS = 1000;
     static volatile long abortReceivedAtNanos = 0;
+    static volatile double currentHashesPerSecond = 0;
+    static volatile long activeChunkId = -1;
+    static volatile long activeSearchStartedNanos = 0;
+    static final AtomicLong activeChunkProgress = new AtomicLong();
+
     public static void main(String[] args) throws Exception {
+        if (args.length != 6) {
+            System.out.println(
+                    "Usage: java -cp out worker.Worker <HOST> <PORT> <NAME> <CHARSET> <LENGTH> <TARGET_HASH>"
+            );
+            return;
+        }
+
         String host = args[0];
         int port = Integer.parseInt(args[1]);
-        String name = "worker1";
-        String charset = "abcdefghijklmnopqrstuvwxyz0123456789";
-        int length = 5;
-        String targetHash;
+        String name = args[2];
+        String charset = args[3];
+        int length = Integer.parseInt(args[4]);
+        String targetHash = args[5];
 
-        if (args.length == 3) {
-            targetHash = args[2];
-        } else if (args.length == 4) {
-            name = args[2];
-            targetHash = args[3];
-        } else {
-            name = args[2];
-            charset = args[3];
-            length = Integer.parseInt(args[4]);
-            targetHash = args[5];
+        if (!name.matches("\\S+") || charset.isEmpty() || length < 1
+                || !targetHash.matches("(?i)[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Use a non-empty charset, positive length, and 64-character SHA-256 hash");
         }
 
         globalCancelled = false;
         notFound = false;
 
         Socket socket = new Socket(host, port);
-        BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-        PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
+        BufferedReader in = new BufferedReader(new InputStreamReader(
+                socket.getInputStream(), StandardCharsets.UTF_8));
+        PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
         Object outputLock = new Object();
-        send(out, outputLock, "HELLO " + name);
+        int physicalCoreHint = Runtime.getRuntime().availableProcessors();
+        String encodedCharset = Base64.getEncoder().encodeToString(charset.getBytes(StandardCharsets.UTF_8));
+        send(out, outputLock, "HELLO " + name + " " + physicalCoreHint + " "
+                + length + " " + targetHash + " " + encodedCharset);
         final String workerName = name;
 
         ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -56,7 +67,14 @@ public class Worker {
         heartbeatScheduler.scheduleAtFixedRate(
                 () -> {
                     if (!disableHeartbeat) {
-                        send(out, outputLock, "HEARTBEAT");
+                        long started = activeSearchStartedNanos;
+                        currentHashesPerSecond = started == 0 ? 0
+                                : activeChunkProgress.get() * 1_000_000_000.0
+                                / Math.max(1, System.nanoTime() - started);
+                        send(out, outputLock,
+                                "HEARTBEAT " + physicalCoreHint + " "
+                                        + Math.round(currentHashesPerSecond) + " "
+                                        + activeChunkId + " " + activeChunkProgress.get());
                     }
                 },
                 0, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS
@@ -67,15 +85,21 @@ public class Worker {
             try {
                 String line;
                 while ((line = in.readLine()) != null) {
-                    if (line.equals("ABORT")) {
-                        abortReceivedAtNanos = System.nanoTime();
-                        globalCancelled = true;
-                        System.out.println("ABORT received from Coordinator.");
-                    } else if (line.equals("NOTFOUND")) {
-                        globalCancelled = true;
-                        notFound = true;
-                    } else if (line.startsWith("ERROR ")) {
-                        globalCancelled = true;
+                    switch (line.split(" ", 2)[0]) {
+                        case "ABORT" -> {
+                            abortReceivedAtNanos = System.nanoTime();
+                            globalCancelled = true;
+                            System.out.println("ABORT received from Coordinator.");
+                        }
+                        case "NOTFOUND" -> {
+                            globalCancelled = true;
+                            notFound = true;
+                        }
+                        case "ERROR" -> {
+                            System.err.println("Coordinator rejected this worker: " + line);
+                            globalCancelled = true;
+                        }
+                        default -> { }
                     }
                     incoming.put(line);
                 }
@@ -89,37 +113,22 @@ public class Worker {
         reader.start();
 
         try {
+            searchLoop:
             while (!globalCancelled) {
                 send(out, outputLock, "READY");
                 String msg = incoming.take();
+                String command = msg.split(" ", 2)[0];
 
-                if (msg.equals("ABORT")) break;
-                if (msg.equals("NOTFOUND")) break;
-                if (msg.equals("DONE")) {
-                    Thread.sleep(2000);
-                    continue;
-                }
-                if (msg.startsWith("ERROR ")) {
-                    System.err.println("Coordinator rejected this worker: " + msg);
-                    break;
-                }
-
-                String[] parts = msg.split(" ");
-                if (parts.length != 5 || !parts[0].equals("TASK")) continue;
-
-                long id = Long.parseLong(parts[1]);
-                long generation = Long.parseLong(parts[2]);
-                long from = Long.parseLong(parts[3]);
-                long to = Long.parseLong(parts[4]);
-
-                String found = searchRange(from, to, length, charset, targetHash);
-
-                if (found != null) {
-                    send(out, outputLock, "RESULT " + id + " " + generation + " FOUND " + found);
-                    System.out.println("FOUND PASSWORD: " + found);
-                    break;
-                } else if (!globalCancelled) {
-                    send(out, outputLock, "RESULT " + id + " " + generation + " NOTFOUND");
+                switch (command) {
+                    case "ABORT", "NOTFOUND" -> { break searchLoop; }
+                    case "DONE" -> Thread.sleep(2000);
+                    case "ERROR" -> { break searchLoop; }
+                    case "TASK" -> {
+                        if (handleTask(msg, out, outputLock, length, charset, targetHash)) {
+                            break searchLoop;
+                        }
+                    }
+                    default -> { }
                 }
             }
         } finally {
@@ -145,32 +154,71 @@ public class Worker {
         }
     }
 
+    private static boolean handleTask(String message, PrintWriter out, Object outputLock,
+                                      int length, String charset, String targetHash) throws Exception {
+        String[] parts = message.split(" ");
+        if (parts.length != 5) return false;
+
+        long id = Long.parseLong(parts[1]);
+        long generation = Long.parseLong(parts[2]);
+        long from = Long.parseLong(parts[3]);
+        long to = Long.parseLong(parts[4]);
+        activeChunkProgress.set(0);
+        activeChunkId = id;
+        activeSearchStartedNanos = System.nanoTime();
+        String found;
+        try {
+            found = searchRange(from, to, length, charset, targetHash);
+        } finally {
+            activeSearchStartedNanos = 0;
+            activeChunkId = -1;
+            currentHashesPerSecond = 0;
+        }
+
+        if (found != null) {
+            send(out, outputLock, "RESULT " + id + " " + generation + " FOUND " + found);
+            System.out.println("FOUND PASSWORD: " + found);
+            return true;
+        }
+        if (!globalCancelled) {
+            send(out, outputLock, "RESULT " + id + " " + generation + " NOTFOUND");
+        }
+        return false;
+    }
+
     static String searchRange(long from, long to, int length, String charset, String targetHash) throws Exception {
-        int threads = Runtime.getRuntime().availableProcessors();
         long range = to - from;
-        long chunk = Math.max(1, range / threads);
+        if (range <= 0) return null;
+        int threads = (int) Math.min(Runtime.getRuntime().availableProcessors(), range);
+        long base = range / threads;
+        long extra = range % threads;
 
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         AtomicReference<String> result = new AtomicReference<>();
         AtomicBoolean localFound = new AtomicBoolean(false);
+        AtomicReference<Exception> failure = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(threads);
+        long start = from;
 
         for (int t = 0; t < threads; t++) {
-            long start = from + t * chunk;
-            long end = (t == threads - 1) ? to : Math.min(to, start + chunk);
+            long end = start + base + (t < extra ? 1 : 0);
+            long taskStart = start;
+            start = end;
             pool.submit(() -> {
                 try {
                     MessageDigest md = MessageDigest.getInstance("SHA-256");
-                    for (long i = start; i < end; i++) {
-                        if ((i & 0xFFF) == 0 && (localFound.get() || globalCancelled)) break;
+                    for (long i = taskStart; i < end; i++) {
+                        if ((i & 0xFF) == 0 && (localFound.get() || globalCancelled)) break;
                         String candidate = Util.indexToString(i, length, charset);
-                        if (Util.sha256Hex(md, candidate).equals(targetHash)) {
+                        activeChunkProgress.incrementAndGet();
+                        if (Util.sha256Hex(md, candidate).equalsIgnoreCase(targetHash)) {
                             result.set(candidate);
                             localFound.set(true);
                             break;
                         }
                     }
                 } catch (Exception ignored) {
+                    failure.compareAndSet(null, ignored);
                 } finally {
                     latch.countDown();
                 }
@@ -179,6 +227,9 @@ public class Worker {
 
         latch.await();
         pool.shutdown();
+        if (failure.get() != null) {
+            throw new IllegalStateException("A search thread failed", failure.get());
+        }
         return result.get();
     }
 }
