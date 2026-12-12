@@ -33,21 +33,31 @@ public class DashboardServer implements AutoCloseable {
   <title>Hash Cracker Cluster Dashboard</title>
   <style>
     :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; background: #0b1020; color: #e8edf7; }
-    main { max-width: 1100px; margin: auto; padding: 24px; }
-    h1 { margin-bottom: 8px; } .muted { color: #9aa8c7; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); gap: 12px; }
-    .card { background: #151d35; border: 1px solid #263457; border-radius: 10px; padding: 16px; }
-    .metric { font-size: 28px; font-weight: 700; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0b1020; color: #e8edf7; font-size: 13px; }
+    main { max-width: 1700px; margin: auto; padding: 10px 14px; }
+    h1 { font-size: 22px; margin: 0; } h2 { font-size: 15px; margin: 0 0 5px; }
+    p { margin: 5px 0; } .muted { color: #9aa8c7; line-height: 1.25; }
+    .grid { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; margin: 7px 0; }
+    .card { background: #151d35; border: 1px solid #263457; border-radius: 8px; padding: 9px; min-width: 0; }
+    .metric { font-size: 21px; font-weight: 700; white-space: nowrap; }
+    .dashboard-layout { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(390px,0.95fr); gap: 9px; align-items: start; }
+    #livePanel { display: grid; gap: 8px; min-width: 0; }
+    #reportPanel { min-width: 0; margin: 0 !important; padding: 10px; }
     table { width: 100%; border-collapse: collapse; background: #151d35; }
-    th, td { padding: 10px; border-bottom: 1px solid #263457; text-align: left; }
+    th, td { padding: 6px 7px; border-bottom: 1px solid #263457; text-align: left; }
     .alive { color: #55d68b; } .suspected { color: #ffc857; } .failed { color: #ff6577; }
-    progress { width: 100%; height: 18px; }
-    input, select, textarea, button { font: inherit; padding: 8px; margin: 4px 4px 4px 0; }
+    progress { width: 100%; height: 13px; vertical-align: middle; }
+    input, select, textarea, button { font: inherit; padding: 6px; margin: 3px 3px 3px 0; }
     input, select, textarea { color: #e8edf7; background: #0b1020; border: 1px solid #425174; border-radius: 5px; }
-    textarea { width: min(100%, 760px); min-height: 80px; display: block; }
-    button { cursor: pointer; border: 0; border-radius: 5px; background: #4265c5; color: white; }
+    textarea { width: 100%; height: 48px; min-height: 42px; display: block; resize: vertical; font-size: 11px; line-height: 1.2; }
+    #reportPanel label { display: block; font-size: 12px; font-weight: 600; margin-top: 4px; }
+    #reportPanel label select, #reportPanel label input { width: 100%; margin: 3px 0; }
+    #reportPanel button { cursor: pointer; border: 0; border-radius: 5px; background: #4265c5; color: white; font-size: 11px; }
     button:disabled { opacity: .5; cursor: default; }
+    #events { margin: 0; white-space: pre-wrap; max-height: 72px; overflow: auto; font-size: 10px; line-height: 1.25; }
+    #savedCount { font-size: 10px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: repeat(3,minmax(0,1fr)); } .dashboard-layout { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body><main>
@@ -61,15 +71,18 @@ public class DashboardServer implements AutoCloseable {
     <div class="card"><div class="muted">Worker CPU threads</div><div id="totalCores" class="metric">0</div></div>
     <div class="card"><div class="muted">Chunks complete / total</div><div id="chunks" class="metric">0 / 0</div></div>
   </div>
-  <div class="card" style="margin-top:12px">
+  <div class="dashboard-layout">
+  <div id="livePanel">
+  <div class="card">
     <progress id="progress" max="100" value="0"></progress>
   </div>
-  <div class="card" style="margin-top:12px;overflow-x:auto">
+  <div class="card" style="overflow-x:auto">
     <table><thead><tr><th>Worker</th><th>Address</th><th>Health</th><th>CPU threads</th><th>Throughput</th><th>Heartbeat</th></tr></thead>
     <tbody id="rows"></tbody></table>
   </div>
-  <div class="card" style="margin-top:12px"><h2>Coordinator events</h2><pre id="events" style="white-space:pre-wrap;max-height:220px;overflow:auto"></pre></div>
-  <section class="card" style="margin-top:12px">
+  <div class="card"><h2>Coordinator events</h2><pre id="events"></pre></div>
+  </div>
+  <section id="reportPanel" class="card">
     <h2>Report data recorder</h2>
     <p class="muted">Keep this dashboard tab open during each test. It saves live status and worker throughput in this browser. For crash and timeout tests, press Finish after recording the coordinator’s recovery message in notes.</p>
     <label>Test <select id="case"><option>Test 1 - Lower bound</option><option>Test 2 - Medium target and cancellation</option><option>Test 3 - Upper bound</option><option>Test 4 - Exhaustion / performance run</option><option>Test 5 - Worker crash recovery</option><option>Test 6 - Heartbeat timeout recovery</option><option>Local parallelism benchmark</option></select></label>
@@ -84,6 +97,7 @@ public class DashboardServer implements AutoCloseable {
     <p><button onclick="downloadReport('md')">Download report notes (.md)</button><button onclick="downloadReport('json')">Download raw measurements (.json)</button><button onclick="clearReport()">Clear saved data</button></p>
     <p id="savedCount" class="muted"></p>
   </section>
+  </div>
 </main>
 <script>
 const reportKey='disProjectReportDataV1';
