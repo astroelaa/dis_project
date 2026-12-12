@@ -16,10 +16,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Coordinator {
     static final long CHUNK_SIZE = 500000;
+    static final long MIN_CHUNK_SIZE = 50000;
+    static final long TARGET_CHUNK_MILLIS = 2000;
 
     public static class Chunk {
         public long id, from, to;
-        public boolean assigned = false, done = false;
+        public boolean assigned = false, done = false, recovered = false;
         public String ownerWorkerId;
         public long generation = 0;
     }
@@ -34,6 +36,7 @@ public class Coordinator {
         volatile long lastHeartbeatMillis = System.currentTimeMillis();
         volatile long activeChunkId = -1;
         volatile long chunkProgress = 0;
+        volatile long activeChunkSize = 0;
 
         WorkerSession(String workerId, Socket socket, PrintWriter out) {
             this.workerId = workerId;
@@ -217,10 +220,14 @@ public class Coordinator {
             return;
         }
 
+        session.activeChunkId = chunk.id;
+        session.activeChunkSize = chunk.to - chunk.from;
         session.send("TASK " + chunk.id + " " + chunk.generation + " " + chunk.from + " " + chunk.to);
+        long chunkSize = chunk.to - chunk.from;
         System.out.println("Assigned chunk " + chunk.id + " (generation " + chunk.generation
-                + ") to " + session.workerId);
-        recordEvent("Assigned chunk " + chunk.id + " generation " + chunk.generation + " to " + session.workerId);
+                + ", size " + chunkSize + ") to " + session.workerId);
+        recordEvent("Assigned chunk " + chunk.id + " generation " + chunk.generation
+                + " size " + chunkSize + " to " + session.workerId);
     }
 
     private static boolean workerConfigurationMatches(String[] helloParts) {
@@ -236,9 +243,22 @@ public class Coordinator {
 
     static Chunk nextChunk(String workerId) {
         synchronized (chunks) {
-            for (Chunk c : chunks) {
+            WorkerSession worker = workers.get(workerId);
+            long requestedSize = recommendedChunkSize(worker);
+            for (int i = 0; i < chunks.size(); i++) {
+                Chunk c = chunks.get(i);
                 if (!c.assigned && !c.done) {
+                    long availableSize = c.to - c.from;
+                    if (!c.recovered && availableSize > requestedSize) {
+                        Chunk remainder = new Chunk();
+                        remainder.id = chunks.size();
+                        remainder.from = c.from + requestedSize;
+                        remainder.to = c.to;
+                        c.to = remainder.from;
+                        chunks.add(remainder);
+                    }
                     c.assigned = true;
+                    c.recovered = false;
                     c.ownerWorkerId = workerId;
                     c.generation++;
                     return c;
@@ -246,6 +266,12 @@ public class Coordinator {
             }
         }
         return null;
+    }
+
+    private static long recommendedChunkSize(WorkerSession worker) {
+        if (worker == null || worker.hashesPerSecond <= 0) return MIN_CHUNK_SIZE;
+        if (worker.hashesPerSecond >= CHUNK_SIZE / (TARGET_CHUNK_MILLIS / 1000)) return CHUNK_SIZE;
+        return Math.max(MIN_CHUNK_SIZE, worker.hashesPerSecond * (TARGET_CHUNK_MILLIS / 1000));
     }
 
     static void handleResult(String workerId, String line) {
@@ -291,6 +317,8 @@ public class Coordinator {
             chunk.assigned = false;
             chunk.ownerWorkerId = null;
         }
+        WorkerSession completedBy = workers.get(workerId);
+        if (completedBy != null) completedBy.activeChunkSize = 0;
         recordEvent("Completed chunk " + chunkId + " generation " + generation + " by " + workerId);
 
         if (resultType.equals("FOUND")) {

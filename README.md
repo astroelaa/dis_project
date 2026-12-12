@@ -49,7 +49,7 @@ The coordinator window should show workers connecting and chunks being assigned.
 ## How the program works
 
 1. The coordinator maps every candidate to an integer index from `0` through `N^L - 1`, where `N` is the character-set size and `L` is the password length.
-2. It divides the indexes into half-open ranges, each up to 500,000 candidates. A worker sends `READY`; the coordinator assigns the next available range.
+2. It divides the indexes into half-open ranges. The coordinator adapts each assignment to the worker's measured throughput, targeting about two seconds of work and clamping ranges between 50,000 and 500,000 candidates. A worker sends `READY`; the coordinator assigns the next available range. Every split preserves the exact index ranges, so recovery can reassign unfinished work without gaps or overlaps.
 3. The worker splits that range across its available CPU cores. Each search thread owns its own `MessageDigest`, converts indexes back to strings, and compares SHA-256 hashes.
 4. Workers send a heartbeat every second. It includes health, throughput, active chunk ID, and candidates checked in that chunk.
 5. A completed range is reported as `NOTFOUND`. A matching candidate is reported as `FOUND`; the coordinator verifies it and broadcasts `ABORT`.
@@ -84,4 +84,20 @@ Local checks on 2026-12-09 passed for all four vectors, two-worker cancellation,
 
 ## Current scope
 
-Implemented: parallel local search, dynamic chunk assignment, worker registration, heartbeats, worker failure recovery, global cancellation, configuration checks, and the monitoring dashboard. The optional mobile-worker extension is not implemented.
+Implemented: parallel local search, dynamic worker registration, throughput-based chunk sizing, heartbeats, worker failure recovery, global cancellation, configuration checks, and the monitoring dashboard. An Android phone can run the Java worker in Termux using the same charset, length, and target hash as the coordinator. A browser-based JavaScript/WebSocket worker is not included.
+
+### Run an Android worker with Termux
+
+Install Termux, then run:
+
+```sh
+pkg update -y
+pkg install openjdk-17 git -y
+git clone https://github.com/astroelaa/dis_project.git
+cd dis_project
+mkdir -p out
+javac -encoding UTF-8 -d out src/worker/Util.java src/worker/Worker.java
+java -cp out worker.Worker <COORDINATOR_IP> 50000 MOBILE-01 <CHARSET> <LENGTH> <TARGET_SHA256>
+```
+
+Replace the placeholders with the coordinator's current LAN IP and the exact same charset, length, and target hash used by that run. Keep Termux open during the search. The coordinator starts unknown workers with a short probe range, then adapts later assignments from their reported throughput. Chunks range from 50,000 to 500,000 candidates, target about two seconds of work, and recovered ranges are reassigned intact.

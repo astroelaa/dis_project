@@ -18,6 +18,7 @@ public class Worker {
     static volatile long activeSearchStartedNanos = 0;
     static final AtomicLong activeChunkProgress = new AtomicLong();
     static volatile int threadLimit = Runtime.getRuntime().availableProcessors();
+    static volatile boolean disableHeartbeat;
 
     public static void main(String[] args) throws Exception {
         if (args.length != 6) {
@@ -60,8 +61,7 @@ public class Worker {
             t.setDaemon(true);
             return t;
         });
-        boolean disableHeartbeat =
-                Boolean.getBoolean("worker.disableHeartbeat");
+        disableHeartbeat = Boolean.getBoolean("worker.disableHeartbeat");
 
         if (disableHeartbeat) {
             System.out.println("TEST MODE: Heartbeat disabled, TCP connection remains open.");
@@ -71,9 +71,10 @@ public class Worker {
                 () -> {
                     if (!disableHeartbeat) {
                         long started = activeSearchStartedNanos;
-                        currentHashesPerSecond = started == 0 ? 0
-                                : activeChunkProgress.get() * 1_000_000_000.0
-                                / Math.max(1, System.nanoTime() - started);
+                        if (started != 0) {
+                            currentHashesPerSecond = activeChunkProgress.get() * 1_000_000_000.0
+                                    / Math.max(1, System.nanoTime() - started);
+                        }
                         send(out, outputLock,
                                 "HEARTBEAT " + physicalCoreHint + " "
                                         + Math.round(currentHashesPerSecond) + " "
@@ -170,9 +171,15 @@ public class Worker {
         try {
             found = searchRange(from, to, length, charset, targetHash);
         } finally {
+            long elapsedNanos = Math.max(1, System.nanoTime() - activeSearchStartedNanos);
+            currentHashesPerSecond = activeChunkProgress.get() * 1_000_000_000.0 / elapsedNanos;
+            if (!disableHeartbeat) {
+                send(out, outputLock, "HEARTBEAT " + threadLimit + " "
+                        + Math.round(currentHashesPerSecond) + " "
+                        + activeChunkId + " " + activeChunkProgress.get());
+            }
             activeSearchStartedNanos = 0;
             activeChunkId = -1;
-            currentHashesPerSecond = 0;
         }
 
         if (found != null) {
@@ -198,7 +205,6 @@ public class Worker {
         AtomicBoolean localFound = new AtomicBoolean(false);
         AtomicReference<Exception> failure = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(threads);
-        long startedNanos = System.nanoTime();
         long start = from;
 
         for (int t = 0; t < threads; t++) {

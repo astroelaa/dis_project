@@ -18,6 +18,7 @@ public class ChunkRecoveryManager {
                 if (chunk.assigned && !chunk.done
                         && workerId.equals(chunk.ownerWorkerId)) {
                     chunk.assigned = false;
+                    chunk.recovered = true;
                     chunk.ownerWorkerId = null;
                     recovered++;
                     Coordinator.recordEvent("Recovered chunk " + chunk.id + " from failed worker " + workerId);
