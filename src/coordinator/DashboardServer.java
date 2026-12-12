@@ -2,8 +2,8 @@ package coordinator;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +17,8 @@ public class DashboardServer implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/", this::handleIndex);
         server.createContext("/api/status", this::handleStatus);
+        server.createContext("/api/report/export", this::handleReportExport);
+        server.createContext("/api/report/note", this::handleReportNote);
     }
 
     public void start() {
@@ -77,64 +79,32 @@ public class DashboardServer implements AutoCloseable {
     <progress id="progress" max="100" value="0"></progress>
   </div>
   <div class="card" style="overflow-x:auto">
-    <table><thead><tr><th>Worker</th><th>Address</th><th>Health</th><th>CPU threads</th><th>Current chunk</th><th>Throughput</th><th>Heartbeat</th></tr></thead>
+    <table><thead><tr><th>Worker</th><th>Address</th><th>Health</th><th>CPU threads</th><th>Environment reported by Java</th><th>Current chunk</th><th>Throughput</th><th>Heartbeat</th></tr></thead>
     <tbody id="rows"></tbody></table>
   </div>
   <div class="card"><h2>Coordinator events</h2><pre id="events"></pre></div>
   </div>
   <section id="reportPanel" class="card">
-    <h2>Report data recorder</h2>
-    <p class="muted">Keep this dashboard tab open during each test. It saves live status and worker throughput in this browser. For crash and timeout tests, press Finish after recording the coordinator’s recovery message in notes.</p>
-    <label>Test <select id="case"><option>Test 1 - Lower bound</option><option>Test 2 - Medium target and cancellation</option><option>Test 3 - Upper bound</option><option>Test 4 - Exhaustion / performance run</option><option>Test 5 - Worker crash recovery</option><option>Test 6 - Heartbeat timeout recovery</option><option>Local parallelism benchmark</option></select></label>
-    <label>Run label / compute devices <input id="runLabel" placeholder="e.g. 2 devices, repeat 1"></label>
-    <p class="muted">For automatic speedup rows, label performance runs “1 device”, “2 devices”, etc.; label local runs “1 thread” and “N threads”. Start recording before launching workers.</p>
-    <p><button id="startCapture" onclick="startCapture()">Start recording this test</button><button id="finishCapture" onclick="finishCapture('MANUAL')" disabled>Finish and save test</button></p>
-    <p id="captureState" class="muted">No test is recording.</p>
-    <label>Hardware specifications (paste output from each PC; edit names if needed)</label>
-    <textarea id="hardware" placeholder="PC A: model, CPU, cores/threads, RAM, OS&#10;PC B: ...&#10;PC C: ..."></textarea>
-    <label>Terminal evidence / notes (expected and actual result, recovery chunk and generation, etc.)</label>
-    <textarea id="notes" placeholder="Paste or summarize coordinator and worker terminal results here before finishing the test."></textarea>
-    <p><button onclick="downloadReport('md')">Download report notes (.md)</button><button onclick="downloadReport('json')">Download raw measurements (.json)</button><button onclick="clearReport()">Clear saved data</button></p>
-    <p id="savedCount" class="muted"></p>
+    <h2>Automatic report recorder</h2>
+    <p class="muted">Recording starts with the coordinator and saves measurements on that PC every second. Tests are identified from the configured target, length, and alphabet. Unknown configurations remain Custom / Unclassified. Java metadata does not prove that workers are separate physical devices; add actual models and RAM below.</p>
+    <p id="recordingInfo" class="muted">Connecting to recorder...</p>
+    <label>Supplementary evidence: physical model, cores, RAM, OS, or terminal observations</label>
+    <textarea id="notes" placeholder="Paste hardware details not available to Java and terminal evidence for recovery or cancellation."></textarea>
+    <p><button onclick="saveNote()">Save evidence note</button><button onclick="downloadEvidence('md')">Markdown</button><button onclick="downloadEvidence('csv')">CSV samples</button><button onclick="downloadEvidence('jsonl')">Raw JSONL</button><button onclick="downloadEvidence('zip')">Evidence ZIP</button></p>
+    <p id="saveMessage" class="muted"></p>
   </section>
   </div>
 </main>
 <script>
-const reportKey='disProjectReportDataV1';
-let capture=null, failures=0;
-function readReport(){try{return JSON.parse(localStorage.getItem(reportKey)||'{"hardware":"","tests":[]}')}catch(e){return {hardware:'',tests:[]}}}
-function saveReport(data){localStorage.setItem(reportKey,JSON.stringify(data));renderSavedCount()}
-function renderSavedCount(){const d=readReport();document.getElementById('savedCount').textContent=d.tests.length+' saved test run(s). Data is stored in this browser until exported or cleared.';document.getElementById('hardware').value=d.hardware||''}
-function startCapture(){if(capture)return;const label=document.getElementById('runLabel').value.trim();capture={test:document.getElementById('case').value,label,recordedAt:new Date().toISOString(),started:null,startMs:0,samples:[],notes:''};document.getElementById('startCapture').disabled=true;document.getElementById('finishCapture').disabled=false;document.getElementById('captureState').textContent='Recording '+capture.test+(label?' ('+label+')':'')+'.';}
-function finishCapture(reason){if(!capture)return;capture.ended=new Date().toISOString();capture.elapsedSeconds=capture.startMs?Math.round((Date.now()-capture.startMs)/100)/10:0;capture.stopReason=reason;capture.notes=document.getElementById('notes').value.trim();const d=readReport();d.hardware=document.getElementById('hardware').value.trim();d.tests.push(capture);saveReport(d);document.getElementById('captureState').textContent='Saved '+capture.test+' ('+capture.elapsedSeconds+' seconds, '+capture.samples.length+' metric samples).';capture=null;document.getElementById('notes').value='';document.getElementById('startCapture').disabled=false;document.getElementById('finishCapture').disabled=true;}
-function downloadFile(name,body,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([body],{type}));a.download=name;a.click();URL.revokeObjectURL(a.href)}
-function downloadReport(kind){
-  const d=readReport();d.hardware=document.getElementById('hardware').value.trim();saveReport(d);
-  if(kind==='json'){downloadFile('distributed-search-report-data.json',JSON.stringify(d,null,2),'application/json');return}
-  let out='# Distributed SHA-256 Search — Test Evidence\\n\\nGenerated: '+new Date().toLocaleString()+'\\n\\n## Hardware tested\\n\\n'+(d.hardware||'_Add each PC’s actual hardware output in the dashboard._')+'\\n\\n## Six required cases\\n\\n| Case | Captured runs |\\n|---|---:|\\n';
-  const required=['Test 1 - Lower bound','Test 2 - Medium target and cancellation','Test 3 - Upper bound','Test 4 - Exhaustion / performance run','Test 5 - Worker crash recovery','Test 6 - Heartbeat timeout recovery'];
-  for(const name of required){const count=d.tests.filter(t=>t.test===name).length;out+='| '+name+' | '+(count||'Not recorded')+' |\\n'}
-  out+='\\n## Test and performance results\\n\\n| Test / run | Started | Elapsed (s) | Result | Max workers | Max CPU threads | Mean aggregate H/s | Peak aggregate H/s | Assignments | Completed / total chunks | Max chunk size | Keyspace | Samples |\\n|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\\n';
-  for(const t of d.tests){const samples=t.samples||[];const last=samples.at(-1)||{};const rates=samples.map(x=>x.aggregateHashesPerSecond||0);const peak=Math.max(0,...rates);const meanRate=rates.length?Math.round(rates.reduce((a,b)=>a+b,0)/rates.length):0;const maxWorkers=Math.max(0,...samples.map(x=>x.workers?.length||0));const maxCores=Math.max(0,...samples.map(x=>x.totalCores||0));const c=t.config||{};out+='| '+t.test+(t.label?' — '+t.label:'')+' | '+t.started+' | '+(t.elapsedSeconds??'')+' | '+(last.status||t.stopReason||'Not captured')+(last.foundPlaintext?' ('+last.foundPlaintext+')':'')+' | '+maxWorkers+' | '+maxCores+' | '+meanRate+' | '+peak+' | '+(last.assignmentCount??'')+' | '+(last.completedChunks??'')+' / '+(c.chunkCount??'')+' | '+(c.maxChunkSize??'')+' | '+(c.keyspaceSize??'')+' | '+samples.length+' |\\n'}
-  const perf=d.tests.filter(t=>t.test===required[3]);const groups=new Map();for(const t of perf){const m=(t.label||'').match(/^\\s*(\\d+)\\s*(?:physical\\s+|compute\\s+)?(?:devices?|workers?|pcs?)\\b/i);if(m&&Number.isFinite(t.elapsedSeconds)){const n=Number(m[1]);const a=groups.get(n)||[];a.push(t.elapsedSeconds);groups.set(n,a)}}
-  out+='\\n## Exhaustion speedup comparison data\\n\\nLabel Test 4 runs as “1 device”, “2 devices”, etc. Values below use the mean elapsed time across recorded repeats. Speedup is baseline mean time divided by that configuration’s mean time.\\n\\n| Physical compute devices | Runs | Mean elapsed (s) | Speedup |\\n|---:|---:|---:|---:|\\n';const baseline=groups.get(1);const baselineMean=baseline?.reduce((a,b)=>a+b,0)/(baseline?.length||1);for(const [n,values] of [...groups.entries()].sort((a,b)=>a[0]-b[0])){const mean=values.reduce((a,b)=>a+b,0)/values.length;out+='| '+n+' | '+values.length+' | '+mean.toFixed(2)+' | '+(baseline? (baselineMean/mean).toFixed(2)+'×':'Record a 1-device baseline')+' |\\n'}
-  const parallel=d.tests.filter(t=>t.test==='Local parallelism benchmark');const threadGroups=new Map();for(const t of parallel){const m=(t.label||'').match(/^\\s*(\\d+)\\s*threads?\\b/i);if(m&&Number.isFinite(t.elapsedSeconds)){const n=Number(m[1]);const a=threadGroups.get(n)||[];a.push(t.elapsedSeconds);threadGroups.set(n,a)}}
-  out+='\\n## Single-machine parallel speedup\\n\\nLabel runs “1 thread” and “N threads” where N is the physical core count selected with `-Dworker.threads=N`.\\n\\n| Threads | Runs | Mean elapsed (s) | Speedup vs 1 thread |\\n|---:|---:|---:|---:|\\n';const single=threadGroups.get(1);const singleMean=single?.reduce((a,b)=>a+b,0)/(single?.length||1);for(const [n,values] of [...threadGroups.entries()].sort((a,b)=>a[0]-b[0])){const mean=values.reduce((a,b)=>a+b,0)/values.length;out+='| '+n+' | '+values.length+' | '+mean.toFixed(2)+' | '+(single?(singleMean/mean).toFixed(2)+'×':'Record a 1-thread baseline')+' |\\n'}
-  out+='\\n## Per-worker throughput samples\\n';
-  for(const t of d.tests){const stats=new Map();for(const sample of t.samples||[]){for(const w of sample.workers||[]){const item=stats.get(w.name)||{address:w.address,cores:w.cores,values:[],chunkSizes:[]};item.values.push(Number(w.hashesPerSecond)||0);if(w.activeChunkSize>0)item.chunkSizes.push(Number(w.activeChunkSize));stats.set(w.name,item)}}if(stats.size){out+='\\n### '+t.test+(t.label?' — '+t.label:'')+'\\n\\n| Worker | Address | CPU threads | Average H/s | Peak H/s | Observed chunk sizes |\\n|---|---|---:|---:|---:|---:|\\n';for(const [name,item] of stats){const avg=Math.round(item.values.reduce((a,b)=>a+b,0)/item.values.length);const top=Math.max(...item.values);const sizes=item.chunkSizes.length?Math.min(...item.chunkSizes).toLocaleString()+'–'+Math.max(...item.chunkSizes).toLocaleString():'not sampled';out+='| '+name+' | '+item.address+' | '+item.cores+' | '+avg+' | '+top+' | '+sizes+' |\\n'}}}
-  out+='\\n## Coordinator event evidence\\n';for(const t of d.tests){const events=t.samples?.at(-1)?.events||[];if(events.length)out+='\\n### '+t.test+(t.label?' — '+t.label:'')+'\\n\\n```text\\n'+events.join('\\n')+'\\n```\\n'}
-  out+='\\n## Captured terminal evidence and notes\\n';for(const t of d.tests)out+='\\n### '+t.test+(t.label?' — '+t.label:'')+'\\n\\n'+(t.notes||'_No terminal notes entered._')+'\\n';
-  out+='\\n## Screenshot evidence\\n\\nSave dashboard screenshots separately with the test name and run label. Use Win+Shift+S while the test is active; include the worker table, throughput, progress, chunk counters, and event list. Keep screenshots for crash/timeout tests alongside the coordinator terminal recovery lines.\\n';
-  out+='\\n## Required report analysis to complete\\n\\n- Speedup = single-device elapsed time / multi-device elapsed time. Use matched Test 4 exhaustion runs with the same search settings. Label each run with its physical compute-device count.\\n- Explain the measured effect of chunk size on assignment/network overhead and slow-worker stragglers. Chunks adapt per worker from 50,000 to 500,000 candidates, targeting about two seconds based on reported throughput; use the observed per-worker ranges above in your analysis.\\n- Describe recovery from Tests 5–6 and global cancellation from Test 2 using the terminal evidence above. Include measured cancellation time and check it is under the required one second.\\n- The assignment asks for a concise two-page report. This file is supporting evidence to use when writing that report.\\n';
-  downloadFile('distributed-search-report-notes.md',out,'text/markdown')
-}
-function clearReport(){if(!confirm('Delete saved report measurements in this browser?'))return;localStorage.removeItem(reportKey);renderSavedCount()}
+function escapeHtml(value){return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')}
+function downloadEvidence(format){window.location='/api/report/export?format='+format}
+async function saveNote(){const note=document.getElementById('notes').value.trim();if(!note)return;const response=await fetch('/api/report/note',{method:'POST',headers:{'Content-Type':'text/plain; charset=utf-8'},body:note});document.getElementById('saveMessage').textContent=response.ok?'Evidence note saved on coordinator.':'Could not save note.';if(response.ok)document.getElementById('notes').value=''}
 async function refresh(){
   try {
     const r=await fetch('/api/status');
     if(!r.ok)throw new Error('API unavailable');
     const s=await r.json();
-    failures=0;
+
     document.getElementById('status').textContent=s.status;
     document.getElementById('workers').textContent=s.workers.length;
     document.getElementById('throughput').textContent=s.aggregateHashesPerSecond.toLocaleString()+ ' H/s';
@@ -144,14 +114,14 @@ async function refresh(){
     document.getElementById('progress').value=s.percentComplete;
     document.getElementById('state').textContent=s.found ? 'Found: '+s.foundPlaintext : s.status;
     document.getElementById('rows').innerHTML=s.workers.map(w =>
-      '<tr><td>'+w.name+'</td><td>'+w.address+'</td><td class="'+w.health.toLowerCase()+'">'+w.health+'</td>'+
-      '<td>'+w.cores+'</td><td>'+w.activeChunkSize.toLocaleString()+'</td><td>'+w.hashesPerSecond.toLocaleString()+' H/s</td><td>'+w.lastHeartbeatMs+' ms ago</td></tr>'
+      '<tr><td>'+escapeHtml(w.name)+'</td><td>'+escapeHtml(w.address)+'</td><td class="'+escapeHtml(w.health.toLowerCase())+'">'+escapeHtml(w.health)+'</td>'+
+      '<td>'+w.cores+'</td><td>'+escapeHtml(w.environment)+'</td><td>'+w.activeChunkSize.toLocaleString()+'</td><td>'+w.hashesPerSecond.toLocaleString()+' H/s</td><td>'+w.lastHeartbeatMs+' ms ago</td></tr>'
     ).join('');
     document.getElementById('events').textContent=s.events.join('\\n');
-    if(capture){if(!capture.startMs&&s.assignmentCount>0){capture.startMs=Date.now();capture.started=new Date(capture.startMs).toISOString();}capture.config={length:s.length,charsetSize:s.charsetSize,minChunkSize:s.minChunkSize,maxChunkSize:s.chunkSize,targetChunkMillis:s.targetChunkMillis,keyspaceSize:s.keyspaceSize,chunkCount:s.chunkCount};capture.samples.push({time:new Date().toISOString(),status:s.status,foundPlaintext:s.foundPlaintext,percentComplete:s.percentComplete,aggregateHashesPerSecond:s.aggregateHashesPerSecond,totalCores:s.totalCores,activeChunks:s.activeChunks,completedChunks:s.completedChunks,assignmentCount:s.assignmentCount,workers:s.workers,events:s.events});if(s.found||s.exhausted)finishCapture(s.status);}
-  } catch(e) { document.getElementById('state').textContent='Dashboard API unavailable';failures++;if(capture&&failures>=3)finishCapture('API_STOPPED'); }
+    document.getElementById('recordingInfo').textContent='Recording ON · '+s.classification+(s.reportLabel?' · '+s.reportLabel:'')+' · run '+s.runId+' · target '+s.targetHash.slice(0,12)+'… · L='+s.length+' · alphabet='+s.charsetSize+' · saved on coordinator';
+  } catch(e) { document.getElementById('state').textContent='Dashboard API unavailable'; }
 }
-renderSavedCount();setInterval(refresh,1000); refresh();
+setInterval(refresh,1000); refresh();
 </script>
 </body></html>
 """;
@@ -159,9 +129,18 @@ renderSavedCount();setInterval(refresh,1000); refresh();
     }
 
     private void handleStatus(HttpExchange exchange) throws IOException {
+        sendText(exchange, "application/json; charset=utf-8", statusJson());
+    }
+
+    String statusJson() {
         StringBuilder json = new StringBuilder();
         json.append('{');
         json.append("\"status\":\"").append(stateName()).append("\",");
+        json.append("\"runId\":\"").append(Coordinator.reportRecorder == null ? "" : Coordinator.reportRecorder.runId()).append("\",");
+        json.append("\"classification\":\"").append(jsonEscape(Coordinator.reportRecorder == null ? "Starting" : Coordinator.reportRecorder.classification())).append("\",");
+        json.append("\"reportLabel\":\"").append(jsonEscape(Coordinator.reportRecorder == null ? "" : Coordinator.reportRecorder.label())).append("\",");
+        json.append("\"targetHash\":\"").append(jsonEscape(Coordinator.configuredHash)).append("\",");
+        json.append("\"charset\":\"").append(jsonEscape(Coordinator.configuredCharset)).append("\",");
         json.append("\"found\":").append(Coordinator.found.get()).append(',');
         json.append("\"exhausted\":").append(Coordinator.exhausted.get()).append(',');
         json.append("\"foundPlaintext\":\"").append(jsonEscape(Coordinator.foundPlaintext)).append("\",");
@@ -174,10 +153,13 @@ renderSavedCount();setInterval(refresh,1000); refresh();
         json.append("\"targetChunkMillis\":").append(Coordinator.TARGET_CHUNK_MILLIS).append(',');
         json.append("\"keyspaceSize\":").append(keyspaceSize()).append(',');
         json.append("\"chunkCount\":").append(Coordinator.chunks.size()).append(',');
+        json.append("\"workerCount\":").append(Coordinator.workers.size()).append(',');
         json.append("\"totalCores\":").append(totalCores()).append(',');
         json.append("\"activeChunks\":").append(activeChunks()).append(',');
         json.append("\"completedChunks\":").append(completedChunks()).append(',');
         json.append("\"assignmentCount\":").append(assignmentCount()).append(',');
+        json.append("\"observedMinChunkSize\":").append(observedChunkSize(true)).append(',');
+        json.append("\"observedMaxChunkSize\":").append(observedChunkSize(false)).append(',');
         json.append("\"workers\":[");
 
         List<String> rows = new ArrayList<>();
@@ -191,6 +173,7 @@ renderSavedCount();setInterval(refresh,1000); refresh();
                         + "\"address\":\"" + jsonEscape(worker.socket.getRemoteSocketAddress().toString()) + "\","
                         + "\"health\":\"" + health + "\","
                         + "\"cores\":" + worker.cores + ","
+                        + "\"environment\":\"" + jsonEscape(worker.environment) + "\","
                         + "\"hashesPerSecond\":" + worker.hashesPerSecond + ","
                         + "\"activeChunkSize\":" + worker.activeChunkSize + ","
                         + "\"lastHeartbeatMs\":" + heartbeatAge
@@ -201,7 +184,61 @@ renderSavedCount();setInterval(refresh,1000); refresh();
         List<String> events = new ArrayList<>();
         for (String event : Coordinator.events) events.add("\"" + jsonEscape(event) + "\"");
         json.append(String.join(",", events)).append("]}");
-        sendText(exchange, "application/json; charset=utf-8", json.toString());
+        return json.toString();
+    }
+
+    String recorderSnapshotJson() {
+        String snapshot = statusJson();
+        int events = snapshot.lastIndexOf(",\"events\":[");
+        return events < 0 ? snapshot : snapshot.substring(0, events) + "}";
+    }
+
+    private long observedChunkSize(boolean minimum) {
+        synchronized (Coordinator.observedChunkSizes) {
+            if (Coordinator.observedChunkSizes.isEmpty()) return 0;
+            long value = minimum ? Long.MAX_VALUE : 0;
+            for (long size : Coordinator.observedChunkSizes) value = minimum ? Math.min(value, size) : Math.max(value, size);
+            return value;
+        }
+    }
+
+    private void handleReportExport(HttpExchange exchange) throws IOException {
+        String query = exchange.getRequestURI().getQuery();
+        String format = query == null ? "jsonl" : query.replace("format=", "");
+        if (!List.of("jsonl", "csv", "md", "zip").contains(format)) {
+            exchange.sendResponseHeaders(400, -1);
+            exchange.close();
+            return;
+        }
+        String type = switch (format) {
+            case "csv" -> "text/csv; charset=utf-8";
+            case "md" -> "text/markdown; charset=utf-8";
+            case "zip" -> "application/zip";
+            default -> "application/x-ndjson; charset=utf-8";
+        };
+        byte[] content = RunRecorder.export(format);
+        exchange.getResponseHeaders().set("Content-Type", type);
+        exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=distributed-search-evidence." + format);
+        exchange.sendResponseHeaders(200, content.length);
+        try (OutputStream output = exchange.getResponseBody()) { output.write(content); }
+    }
+
+    private void handleReportNote(HttpExchange exchange) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod()) || Coordinator.reportRecorder == null) {
+            exchange.sendResponseHeaders(405, -1);
+            exchange.close();
+            return;
+        }
+        try (InputStream input = exchange.getRequestBody()) {
+            String note = new String(input.readNBytes(32769), StandardCharsets.UTF_8);
+            if (note.length() > 32768) {
+                exchange.sendResponseHeaders(413, -1);
+                exchange.close();
+                return;
+            }
+            Coordinator.reportRecorder.addNote(note);
+        }
+        sendText(exchange, "text/plain; charset=utf-8", "saved");
     }
 
     private String stateName() {
@@ -218,10 +255,12 @@ renderSavedCount();setInterval(refresh,1000); refresh();
         return total;
     }
 
-    private long keyspaceSize() {
+    long keyspaceSize() {
         synchronized (Coordinator.chunks) {
             if (Coordinator.chunks.isEmpty()) return 0;
-            return Coordinator.chunks.get(Coordinator.chunks.size() - 1).to;
+            long maximum = 0;
+            for (Coordinator.Chunk chunk : Coordinator.chunks) maximum = Math.max(maximum, chunk.to);
+            return maximum;
         }
     }
 
@@ -279,10 +318,23 @@ renderSavedCount();setInterval(refresh,1000); refresh();
 
     private static String jsonEscape(String value) {
         if (value == null) return "";
-        return value.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r");
+        StringBuilder escaped = new StringBuilder(value.length());
+        for (char character : value.toCharArray()) {
+            switch (character) {
+                case '\\' -> escaped.append("\\\\");
+                case '"' -> escaped.append("\\\"");
+                case '\n' -> escaped.append("\\n");
+                case '\r' -> escaped.append("\\r");
+                case '\t' -> escaped.append("\\t");
+                case '\b' -> escaped.append("\\b");
+                case '\f' -> escaped.append("\\f");
+                default -> {
+                    if (character < 0x20) escaped.append(String.format("\\u%04x", (int) character));
+                    else escaped.append(character);
+                }
+            }
+        }
+        return escaped.toString();
     }
 
     private static void sendText(HttpExchange exchange, String contentType, String body) throws IOException {

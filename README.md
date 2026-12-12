@@ -86,6 +86,30 @@ Local checks on 2026-12-09 passed for all four vectors, two-worker cancellation,
 
 Implemented: parallel local search, dynamic worker registration, throughput-based chunk sizing, heartbeats, worker failure recovery, global cancellation, configuration checks, and the monitoring dashboard. An Android phone can run the Java worker in Termux using the same charset, length, and target hash as the coordinator. A browser-based JavaScript/WebSocket worker is not included.
 
+### Automatic report evidence recorder
+
+The coordinator now starts recording automatically. It assigns a unique ID to each coordinator process, classifies the four standard length-5 vectors from their actual hash/length/alphabet, records a status sample every second, and logs assignment sizes, worker connections, recovery events, and ABORT acknowledgements. Unknown configurations remain `Custom / Unclassified Run`. Disconnect and heartbeat-timeout events automatically label the run as the corresponding recovery test.
+
+Evidence is appended on the coordinator PC under `report-data/runs.jsonl` and `report-data/samples.csv`. It survives dashboard refreshes and later coordinator runs. The folder is ignored by Git so private machine details and measurements are not accidentally committed. The dashboard can download the accumulated evidence as Markdown, CSV, JSONL, or ZIP. Saved notes are appended to the JSONL history. Dashboard screenshots are not embedded in the ZIP; capture and save those separately with the report evidence.
+
+After the coordinator exits, export the accumulated history from the same project folder with `java -cp out coordinator.ReportExport zip`. Replace `zip` with `md`, `csv`, or `jsonl`; an optional second argument chooses an output path. This reads the saved history and does not start another search.
+
+Optionally label a run from its actual physical setup by placing a Java property before `-cp`, for example:
+
+```powershell
+java -Dreport.label="2 physical worker PCs" -cp out coordinator.Coordinator <TARGET_HASH> <CHARSET> <LENGTH> 50000 50001
+```
+
+The label is descriptive only; it does not verify physical devices or calculate a speedup. Count only real computers that performed worker computation, and record each device's actual model, physical cores, RAM, and OS in dashboard notes. Java reports the OS, architecture, JVM-visible processors, and JVM maximum heap where available; JVM processor count and heap are not the same as physical core count and installed RAM. Do not report the official length-6 stress case as passed until it has been run with the instructor's live hash on the physical cluster.
+
+For a controlled chunk-size experiment, keep the same exhausted search and hardware, and run separate coordinator processes with fixed minimum and maximum sizes. Example for 100,000 candidates:
+
+```powershell
+java -Dsearch.chunk.min=100000 -Dsearch.chunk.max=100000 -Dreport.label="1 device chunk 100k" -cp out coordinator.Coordinator 0000000000000000000000000000000000000000000000000000000000000000 abcdefghijklmnopqrstuvwxyz0123456789 5 50000 50001
+```
+
+Repeat with both chunk values set to `250000`, `500000`, and (optionally) `1000000`. Repeat each setting on the same device setup. The Markdown export summarizes completed exhaustion runs by configured chunk range. The completion time excludes the coordinator's short dashboard shutdown delay. For distributed speedup, label runs `1 device`, `2 devices`, and `3 devices`; only count distinct physical computers that actually ran workers. The Markdown export calculates means and speedups from completed exhaustion runs whose labels state those counts. It also marks runs without an end record as incomplete. Use `-Dreport.label="1 thread"` and `-Dreport.label="8 threads"` to summarize single-machine thread comparisons, while setting the worker thread count with `-Dworker.threads=1` or `-Dworker.threads=8` on the worker command.
+
 ### Run an Android worker with Termux
 
 Install Termux, then run:

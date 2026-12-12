@@ -3,5 +3,6 @@
 *.err
 *.log
 *.zip
+report-data/
 .vscode/
 .idea/

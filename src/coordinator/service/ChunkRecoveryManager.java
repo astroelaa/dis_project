@@ -19,9 +19,12 @@ public class ChunkRecoveryManager {
                         && workerId.equals(chunk.ownerWorkerId)) {
                     chunk.assigned = false;
                     chunk.recovered = true;
+                    chunk.recoveredFromWorkerId = workerId;
+                    chunk.recoveryStartedMillis = System.currentTimeMillis();
                     chunk.ownerWorkerId = null;
                     recovered++;
-                    Coordinator.recordEvent("Recovered chunk " + chunk.id + " from failed worker " + workerId);
+                    Coordinator.recordEvent("Recovered chunk " + chunk.id + " from failed worker " + workerId
+                            + "; originalGeneration=" + chunk.generation + "; nextGeneration=" + (chunk.generation + 1));
                     System.out.println("Recovered chunk " + chunk.id
                             + " from failed worker " + workerId);
                 }

@@ -15,15 +15,18 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Coordinator {
-    static final long CHUNK_SIZE = 500000;
-    static final long MIN_CHUNK_SIZE = 50000;
-    static final long TARGET_CHUNK_MILLIS = 2000;
+    static final long CHUNK_SIZE = Long.getLong("search.chunk.max", 500000L);
+    static final long MIN_CHUNK_SIZE = Long.getLong("search.chunk.min", 50000L);
+    static final long TARGET_CHUNK_MILLIS = Long.getLong("search.chunk.targetMillis", 2000L);
 
     public static class Chunk {
         public long id, from, to;
         public boolean assigned = false, done = false, recovered = false;
         public String ownerWorkerId;
         public long generation = 0;
+        public long lastAssignedSize = 0;
+        public String recoveredFromWorkerId;
+        public long recoveryStartedMillis;
     }
 
     static class WorkerSession {
@@ -37,6 +40,7 @@ public class Coordinator {
         volatile long activeChunkId = -1;
         volatile long chunkProgress = 0;
         volatile long activeChunkSize = 0;
+        volatile String environment = "not reported";
 
         WorkerSession(String workerId, Socket socket, PrintWriter out) {
             this.workerId = workerId;
@@ -65,16 +69,21 @@ public class Coordinator {
     static volatile String foundPlaintext;
     static volatile ServerSocket serverSocket;
     static volatile DashboardServer dashboardServer;
+    static volatile RunRecorder reportRecorder;
+    static final List<Long> observedChunkSizes = Collections.synchronizedList(new ArrayList<>());
     static FailureDetector failureDetector;
     static ResultVerifier resultVerifier;
     static String configuredCharset;
     static int configuredLength;
     static String configuredHash;
     static volatile long abortBroadcastNanos;
+    static volatile long searchFinishedNanos;
 
     public static void recordEvent(String message) {
         events.add(java.time.Instant.now() + " " + message);
         if (events.size() > 300) events.remove(0);
+        RunRecorder recorder = reportRecorder;
+        if (recorder != null) recorder.recordEvent(message);
     }
 
     public static void main(String[] args) throws Exception {
@@ -84,6 +93,9 @@ public class Coordinator {
         }
 
         String targetHash = args[0];
+        if (MIN_CHUNK_SIZE < 1 || CHUNK_SIZE < MIN_CHUNK_SIZE || TARGET_CHUNK_MILLIS < 1) {
+            throw new IllegalArgumentException("Chunk settings require 1 <= search.chunk.min <= search.chunk.max and search.chunk.targetMillis >= 1");
+        }
         String charset = args.length > 1 ? args[1] : "abcdefghijklmnopqrstuvwxyz0123456789";
         int length = args.length > 2 ? Integer.parseInt(args[2]) : 5;
         int port = args.length > 3 ? Integer.parseInt(args[3]) : 50000;
@@ -121,6 +133,7 @@ public class Coordinator {
 
         dashboardServer = new DashboardServer(dashboardPort);
         dashboardServer.start();
+        reportRecorder = new RunRecorder(dashboardServer);
         System.out.println("Dashboard available at http://localhost:" + dashboardPort);
 
         failureDetector = new FailureDetector(
@@ -147,6 +160,7 @@ public class Coordinator {
             // Leave the status API available briefly so browser recorders can capture
             // a fast FOUND/EXHAUSTED result before the coordinator process exits.
             if (found.get() || exhausted.get()) Thread.sleep(2500);
+            if (reportRecorder != null) reportRecorder.close();
             if (dashboardServer != null) dashboardServer.close();
             for (WorkerSession session : workers.values()) session.close();
         }
@@ -168,12 +182,19 @@ public class Coordinator {
             String workerId = helloParts.length >= 2 ? helloParts[1].trim() : "";
             if (workerId.isEmpty()) return;
 
-            if (helloParts.length != 6 || !workerConfigurationMatches(helloParts)) {
+            if ((helloParts.length != 6 && helloParts.length != 7) || !workerConfigurationMatches(helloParts)) {
                 out.println("ERROR SEARCH_CONFIGURATION_MISMATCH");
                 return;
             }
 
             session = new WorkerSession(workerId, socket, out);
+            if (helloParts.length == 7) {
+                try {
+                    session.environment = new String(Base64.getDecoder().decode(helloParts[6]), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException ignored) {
+                    session.environment = "metadata unavailable";
+                }
+            }
             if (helloParts.length >= 3) {
                 try { session.cores = Integer.parseInt(helloParts[2]); }
                 catch (NumberFormatException ignored) { session.cores = 0; }
@@ -184,12 +205,15 @@ public class Coordinator {
                 return;
             }
             heartbeatMonitor.register(workerId);
-            recordEvent("Connected worker " + workerId + " from " + socket.getRemoteSocketAddress());
+            recordEvent("Connected worker " + workerId + " from " + socket.getRemoteSocketAddress()
+                    + "; cores=" + session.cores + "; connectedWorkerCount=" + workers.size()
+                    + "; totalWorkerThreads=" + workers.values().stream().mapToInt(worker -> worker.cores).sum()
+                    + "; environment=" + session.environment);
             System.out.println("Connected: " + workerId + " from " + socket.getRemoteSocketAddress());
 
             String line;
             while ((line = in.readLine()) != null) {
-                if ((found.get() || exhausted.get()) && !line.startsWith("ABORT_ACK ")) break;
+                if ((found.get() || exhausted.get()) && !line.startsWith("ABORT_ACK ")) continue;
 
                 String command = line.split(" ", 2)[0];
                 switch (command) {
@@ -222,12 +246,18 @@ public class Coordinator {
 
         session.activeChunkId = chunk.id;
         session.activeChunkSize = chunk.to - chunk.from;
+        chunk.lastAssignedSize = chunk.to - chunk.from;
+        observedChunkSizes.add(chunk.lastAssignedSize);
         session.send("TASK " + chunk.id + " " + chunk.generation + " " + chunk.from + " " + chunk.to);
         long chunkSize = chunk.to - chunk.from;
         System.out.println("Assigned chunk " + chunk.id + " (generation " + chunk.generation
                 + ", size " + chunkSize + ") to " + session.workerId);
+        String recovery = chunk.recoveredFromWorkerId == null ? "" : " recoveredFrom=" + chunk.recoveredFromWorkerId
+                + " recoveryMs=" + Math.max(0, System.currentTimeMillis() - chunk.recoveryStartedMillis);
         recordEvent("Assigned chunk " + chunk.id + " generation " + chunk.generation
-                + " size " + chunkSize + " to " + session.workerId);
+                + " size " + chunkSize + " to " + session.workerId + recovery);
+        chunk.recoveredFromWorkerId = null;
+        chunk.recoveryStartedMillis = 0;
     }
 
     private static boolean workerConfigurationMatches(String[] helloParts) {
@@ -270,8 +300,8 @@ public class Coordinator {
 
     private static long recommendedChunkSize(WorkerSession worker) {
         if (worker == null || worker.hashesPerSecond <= 0) return MIN_CHUNK_SIZE;
-        if (worker.hashesPerSecond >= CHUNK_SIZE / (TARGET_CHUNK_MILLIS / 1000)) return CHUNK_SIZE;
-        return Math.max(MIN_CHUNK_SIZE, worker.hashesPerSecond * (TARGET_CHUNK_MILLIS / 1000));
+        long targetSize = (long) (worker.hashesPerSecond * (TARGET_CHUNK_MILLIS / 1000.0));
+        return Math.max(MIN_CHUNK_SIZE, Math.min(CHUNK_SIZE, targetSize));
     }
 
     static void handleResult(String workerId, String line) {
@@ -323,6 +353,7 @@ public class Coordinator {
 
         if (resultType.equals("FOUND")) {
             foundPlaintext = parts[4];
+            searchFinishedNanos = System.nanoTime();
             found.set(true);
             abortBroadcastNanos = System.nanoTime();
             recordEvent("FOUND " + foundPlaintext + "; ABORT broadcast started");
@@ -331,6 +362,7 @@ public class Coordinator {
             return;
         }
         if (allChunksDone()) {
+            searchFinishedNanos = System.nanoTime();
             exhausted.set(true);
             recordEvent("EXHAUSTED: all chunks completed");
             broadcast("NOTFOUND");
@@ -387,8 +419,13 @@ public class Coordinator {
         heartbeatMonitor.remove(workerId);
         expected.close();
         if (found.get() || exhausted.get()) return;
+        long detectedAt = System.currentTimeMillis();
         int recovered = recoveryManager.recoverWorker(workerId);
-        recordEvent("Worker " + workerId + " failed (" + reason + "); recovered " + recovered + " chunk(s)");
+        recordEvent("Worker " + workerId + " failed (" + reason + ") at "
+                + java.time.Instant.ofEpochMilli(detectedAt) + "; address=" + expected.socket.getRemoteSocketAddress()
+                + "; lastHeartbeatAt=" + java.time.Instant.ofEpochMilli(expected.lastHeartbeatMillis)
+                + "; heartbeatAgeMs=" + Math.max(0, detectedAt - expected.lastHeartbeatMillis)
+                + "; recovered " + recovered + " chunk(s)");
         System.out.println("Worker " + workerId + " " + reason + ". Recovered chunks: " + recovered);
     }
 

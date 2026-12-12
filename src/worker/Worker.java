@@ -48,12 +48,17 @@ public class Worker {
                 socket.getInputStream(), StandardCharsets.UTF_8));
         PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
         Object outputLock = new Object();
-        int physicalCoreHint = Integer.getInteger("worker.threads", Runtime.getRuntime().availableProcessors());
-        if (physicalCoreHint < 1) throw new IllegalArgumentException("worker.threads must be at least 1");
-        threadLimit = physicalCoreHint;
+        int workerThreads = Integer.getInteger("worker.threads", Runtime.getRuntime().availableProcessors());
+        if (workerThreads < 1) throw new IllegalArgumentException("worker.threads must be at least 1");
+        threadLimit = workerThreads;
         String encodedCharset = Base64.getEncoder().encodeToString(charset.getBytes(StandardCharsets.UTF_8));
-        send(out, outputLock, "HELLO " + name + " " + physicalCoreHint + " "
-                + length + " " + targetHash + " " + encodedCharset);
+        Runtime runtime = Runtime.getRuntime();
+        String environment = System.getProperty("os.name") + "|" + System.getProperty("os.version")
+                + "|" + System.getProperty("os.arch") + "|jvmProcessors=" + runtime.availableProcessors()
+                + "|maxMemoryBytes=" + runtime.maxMemory();
+        String encodedEnvironment = Base64.getEncoder().encodeToString(environment.getBytes(StandardCharsets.UTF_8));
+        send(out, outputLock, "HELLO " + name + " " + workerThreads + " "
+                + length + " " + targetHash + " " + encodedCharset + " " + encodedEnvironment);
         final String workerName = name;
 
         ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -76,7 +81,7 @@ public class Worker {
                                     / Math.max(1, System.nanoTime() - started);
                         }
                         send(out, outputLock,
-                                "HEARTBEAT " + physicalCoreHint + " "
+                                "HEARTBEAT " + workerThreads + " "
                                         + Math.round(currentHashesPerSecond) + " "
                                         + activeChunkId + " " + activeChunkProgress.get());
                     }
