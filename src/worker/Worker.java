@@ -42,7 +42,7 @@ public class Worker {
         globalCancelled = false;
         notFound = false;
 
-        Socket socket = new Socket(host, port);
+        try (Socket socket = new Socket(host, port)) {
         BufferedReader in = new BufferedReader(new InputStreamReader(
                 socket.getInputStream(), StandardCharsets.UTF_8));
         PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
@@ -145,6 +145,7 @@ public class Worker {
         }
 
         if (notFound) System.out.println("Search exhausted - NOT FOUND");
+        }
     }
 
     static void send(PrintWriter out, Object lock, String message) {
