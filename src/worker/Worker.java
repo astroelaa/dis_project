@@ -119,7 +119,7 @@ public class Worker {
 
                 switch (command) {
                     case "ABORT", "NOTFOUND" -> { break searchLoop; }
-                    case "DONE" -> Thread.sleep(2000);
+                    case "DONE" -> incoming.poll(2, TimeUnit.SECONDS);
                     case "ERROR" -> { break searchLoop; }
                     case "TASK" -> {
                         if (handleTask(msg, out, outputLock, length, charset, targetHash)) {
