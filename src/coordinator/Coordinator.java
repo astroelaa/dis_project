@@ -186,7 +186,7 @@ public class Coordinator {
 
             String line;
             while ((line = in.readLine()) != null) {
-                if (found.get() || exhausted.get()) break;
+                if ((found.get() || exhausted.get()) && !line.startsWith("ABORT_ACK ")) break;
 
                 String command = line.split(" ", 2)[0];
                 switch (command) {
