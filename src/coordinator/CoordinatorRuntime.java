@@ -130,7 +130,7 @@ final class CoordinatorRuntime {
     }
 
     private static void keepCompletedDashboardOpen() {
-        int seconds = Math.max(0, Integer.getInteger("dashboard.finishedGraceSeconds", 30));
+        int seconds = Math.max(0, Integer.getInteger("dashboard.finishedGraceSeconds", 5));
         if (seconds == 0) return;
         System.out.println("Search finished. Dashboard stays available for " + seconds
                 + " seconds for screenshots and evidence; press Ctrl+C to close sooner.");
