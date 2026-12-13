@@ -55,11 +55,23 @@ The coordinator window should show workers connecting and chunks being assigned.
 5. A completed range is reported as `NOTFOUND`. A matching candidate is reported as `FOUND`; the coordinator verifies it and broadcasts `ABORT`.
 6. If a worker disconnects, the coordinator requeues its unfinished range. A generation number changes when the range is reassigned, so an old result cannot complete a newer assignment.
 
+## Source file map
+
+- `src/coordinator/Coordinator.java` holds shared coordinator state, worker/chunk records, and throughput-based chunk scheduling.
+- `src/coordinator/CoordinatorRuntime.java` parses the existing command-line arguments, builds the keyspace, starts the dashboard and failure detector, and owns server startup/shutdown.
+- `src/coordinator/CoordinatorProtocol.java` handles worker registration, protocol messages, result verification, reassignment, and global cancellation.
+- `src/coordinator/service/ChunkRecoveryManager.java` requeues unfinished chunks after worker failure; `ResultVerifier.java` validates reported matches.
+- `src/fault_tolerance/` contains heartbeat state and the timeout detector.
+- `src/worker/Worker.java` runs network and thread-pool work; `Util.java` maps indexes to candidates and hashes them.
+- `src/coordinator/DashboardServer.java` serves the live dashboard and report APIs; `RunRecorder.java` stores run evidence; `ReportExport.java` creates the Markdown/CSV/JSONL/ZIP exports.
+
+The coordinator remains launched with `coordinator.Coordinator` and the existing arguments. The worker protocol and dashboard API are unchanged by the source-file split.
+
 ## Useful protocol messages
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
-| Worker → coordinator | `HELLO <name> <cores> <length> <hash> <base64-charset>` | Register and confirm matching search settings |
+| Worker → coordinator | `HELLO <name> <cores> <length> <hash> <base64-charset> [base64-environment]` | Register and confirm matching search settings; environment metadata is optional for older clients |
 | Worker → coordinator | `READY` | Request a range |
 | Coordinator → worker | `TASK <id> <generation> <from> <to>` | Search indexes in `[from, to)` |
 | Worker → coordinator | `HEARTBEAT <cores> <hps> <chunkId> <checked>` | Health, throughput, and active progress; `chunkId` is `-1` while idle |

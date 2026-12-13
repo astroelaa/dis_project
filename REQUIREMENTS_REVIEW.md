@@ -1,0 +1,34 @@
+# Assignment requirement review
+
+Reviewed against the Alexandria University Distributed Systems brief on 2026-12-13. This review distinguishes software behavior checked locally from evidence that must come from the team's physical devices.
+
+## Requirements and current status
+
+| Requirement | Code status | Evidence still needed |
+|---|---|---|
+| Coordinator owns the keyspace and distributes ranges to workers | Implemented. It splits the numeric keyspace into half-open ranges and assigns work as workers request it. | Live demo on the team's LAN. |
+| Dynamic worker registration | Implemented. The coordinator accepts worker connections while the search is running and checks that each worker's hash, alphabet, and length match. | Demonstrate adding a physical worker during a running search. |
+| Local parallel hashing with a private SHA-256 instance per thread | Implemented with an `ExecutorService`; each search thread creates its own `MessageDigest` and checks the shared cancellation state. | Repeat or capture the one-machine thread-count benchmark on the team's selected laptop for the report. A prior local check measured 29.972 s with one thread and 9.279 s with eight threads (3.23x); this is not the physical-cluster comparison. |
+| Worker loss and exact range recovery | Implemented. Disconnect or heartbeat timeout returns active ranges to the queue; reassignment increments the generation, and stale results are rejected. | Instructor-visible physical crash/disconnect demo. Local post-refactor checks passed for a forced disconnect and heartbeat timeout; each recovered range was reassigned to a survivor as generation 2. |
+| Global cancellation within one second | Implemented. A verified match causes an `ABORT` broadcast; workers poll cancellation while hashing and acknowledge the stop. | Measure on all physical workers during the team demo. Local two-worker check after refactor recorded coordinator times of 26 ms and 32 ms. |
+| Four standard length-5 vectors | Passed locally after the coordinator refactor: `aaaaa`, `z9x2a`, `99999`, and zero-hash exhaustion. | Re-run/capture on the team setup for the live evaluation if required. |
+| Length-6 cluster stress test | L=6 code path passed locally with target `aaaaaa`. | Still needs the instructor's live target hash on the physical cluster, including the requested failure case. |
+| Bonus A dashboard | Implemented: worker ID/address/environment, health, threads, per-worker and aggregate throughput, progress, assignments, and events. | Capture real-device screenshots; manually entered model/RAM/core details and screenshots are not independently verified by software. |
+| Bonus B mobile worker and adaptive sizing | Java worker can run in Android Termux. Chunk sizes adapt to reported worker throughput (1,000 minimum, 500,000 maximum, about two seconds target). | Test the actual phone over Wi-Fi and capture its observed sizes/throughput. iOS and browser WebWorker clients are not included. |
+| Report evidence export | ZIP includes recorded runs, samples, raw events, entered device specifications, calculated speedup tables, `speedup-chart.svg`, chunk-size summaries, adaptive assignment-size summaries, and protocol explanations. | Run each physical configuration first; export once at the end. Place screenshots separately and assemble/review the concise two-page report. |
+
+## Physical performance tests still needed
+
+For the user's team setup, keep the same coordinator PC and compare one worker laptop, both worker laptops, and both laptops plus the phone. Use the same exhausted search configuration each time and label completed runs `1 device`, `2 devices`, and `3 devices`. The coordinator is not currently a hashing worker, so list it separately in the hardware table and confirm with the instructor whether their device count includes the coordinator.
+
+For chunk-size analysis, use the same physical worker set and exhausted search at fixed sizes (set `search.chunk.min` and `search.chunk.max` to the same value for each run). The ZIP summarizes elapsed time and assignment counts; the report should discuss the measured balance between assignment/network overhead and waiting for slower devices.
+
+Recovery and cancellation must be demonstrated on physical devices for grading. Local process tests confirm the code paths but do not establish real Wi-Fi failure detection or the one-second deadline on the team's hardware.
+
+## Instructor clarification
+
+The brief's literal alphabet `abcdefgijklmnopqrstuvwxyz0123456789` omits `h` and contains 35 characters, despite stating `N = 36`. The current project default is `abcdefghijklmnopqrstuvwxyz0123456789` (36 characters). Confirm the required alphabet, then use the exact same string on the coordinator and all workers for official results.
+
+## Refactor scope
+
+The coordinator source is divided into `Coordinator.java` (shared state and chunk scheduling), `CoordinatorRuntime.java` (arguments and server lifecycle), and `CoordinatorProtocol.java` (worker protocol and search events). The launch class remains `coordinator.Coordinator`; the command-line format, network messages, dashboard API, and report data format are unchanged.
