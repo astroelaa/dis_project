@@ -92,7 +92,7 @@ The coordinator now starts recording automatically. It assigns a unique ID to ea
 
 Evidence is appended on the coordinator PC under `report-data/runs.jsonl` and `report-data/samples.csv`. It survives dashboard refreshes and later coordinator runs. The folder is ignored by Git so private machine details and measurements are not accidentally committed. The dashboard can download the accumulated evidence as Markdown, CSV, JSONL, or ZIP. Saved notes are appended to the JSONL history. Dashboard screenshots are not embedded in the ZIP; capture and save those separately with the report evidence.
 
-After the coordinator exits, export the accumulated history from the same project folder with `java -cp out coordinator.ReportExport zip`. Replace `zip` with `md`, `csv`, or `jsonl`; an optional second argument chooses an output path. This reads the saved history and does not start another search.
+After the coordinator exits, export the accumulated history from the same project folder with `java -cp out coordinator.ReportExport zip`. Replace `zip` with `md`, `csv`, or `jsonl`; an optional second argument chooses an output path. This reads the saved history and does not start another search. For a recovery run that will not finish its full search, press Ctrl+C in the coordinator terminal after collecting the recovery evidence; the shutdown hook records a final `STOPPED` result before the export. A forced process kill may not run that hook.
 
 Optionally label a run from its actual physical setup by placing a Java property before `-cp`, for example:
 

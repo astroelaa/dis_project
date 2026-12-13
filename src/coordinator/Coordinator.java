@@ -142,6 +142,13 @@ public class Coordinator {
                 Coordinator::onWorkerStatusChanged
         );
         failureDetector.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            closeServer();
+            failureDetector.close();
+            if (reportRecorder != null) reportRecorder.close();
+            if (dashboardServer != null) dashboardServer.close();
+            for (WorkerSession session : workers.values()) session.close();
+        }, "coordinator-shutdown"));
 
         serverSocket = new ServerSocket(port);
         System.out.println("Coordinator listening on " + port + " total=" + total + " chunks=" + chunks.size());
