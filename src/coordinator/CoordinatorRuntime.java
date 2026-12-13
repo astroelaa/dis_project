@@ -20,8 +20,8 @@ final class CoordinatorRuntime {
 
         String targetHash = args[0];
         if (Coordinator.MIN_CHUNK_SIZE < 1 || Coordinator.CHUNK_SIZE < Coordinator.MIN_CHUNK_SIZE
-                || Coordinator.TARGET_CHUNK_MILLIS < 1) {
-            throw new IllegalArgumentException("Chunk settings require 1 <= search.chunk.min <= search.chunk.max and search.chunk.targetMillis >= 1");
+                || Coordinator.TARGET_CHUNK_MILLIS < 1 || Coordinator.CHUNK_LEASE_TIMEOUT_MILLIS < 1) {
+            throw new IllegalArgumentException("Chunk settings require 1 <= search.chunk.min <= search.chunk.max, search.chunk.targetMillis >= 1, and search.chunk.leaseTimeoutMillis >= 1");
         }
         String charset = args.length > 1 ? args[1] : "abcdefghijklmnopqrstuvwxyz0123456789";
         int length = args.length > 2 ? Integer.parseInt(args[2]) : 5;
@@ -84,6 +84,7 @@ final class CoordinatorRuntime {
         Coordinator.failureDetector = new FailureDetector(
                 Coordinator.heartbeatMonitor,
                 () -> new ArrayList<>(Coordinator.workers.keySet()),
+                Coordinator::chunkLeaseExpired,
                 CoordinatorProtocol::onWorkerStatusChanged
         );
         Coordinator.failureDetector.start();
@@ -116,6 +117,7 @@ final class CoordinatorRuntime {
             if (Coordinator.found.get() || Coordinator.exhausted.get()) printResult();
             Coordinator.failureDetector.close();
             if (Coordinator.found.get() || Coordinator.exhausted.get()) {
+                if (Coordinator.found.get()) Coordinator.awaitAbortAcknowledgements();
                 closeWorkerSessions();
                 keepCompletedDashboardOpen();
             }

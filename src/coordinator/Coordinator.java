@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Shared coordinator state and chunk scheduling. Network handling lives in CoordinatorProtocol. */
@@ -22,6 +24,7 @@ public class Coordinator {
     static final long CHUNK_SIZE = Long.getLong("search.chunk.max", 500000L);
     static final long MIN_CHUNK_SIZE = Long.getLong("search.chunk.min", 1000L);
     static final long TARGET_CHUNK_MILLIS = Long.getLong("search.chunk.targetMillis", 2000L);
+    static final long CHUNK_LEASE_TIMEOUT_MILLIS = Long.getLong("search.chunk.leaseTimeoutMillis", 15000L);
 
     public static class Chunk {
         public long id, from, to;
@@ -45,6 +48,9 @@ public class Coordinator {
         volatile long activeChunkId = -1;
         volatile long chunkProgress = 0;
         volatile long activeChunkSize = 0;
+        volatile long progressChunkId = -1;
+        volatile long lastReportedProgress = 0;
+        volatile long lastProgressMillis = System.currentTimeMillis();
         volatile String environment = "not reported";
 
         WorkerSession(String workerId, Socket socket, PrintWriter out) {
@@ -66,6 +72,7 @@ public class Coordinator {
     static final List<Chunk> chunks = Collections.synchronizedList(new ArrayList<>());
     static final Map<String, WorkerSession> workers = new ConcurrentHashMap<>();
     static final Map<String, WorkerSession> workerHistory = new ConcurrentHashMap<>();
+    static final Map<String, WorkerSession> awaitingAbortAcks = new ConcurrentHashMap<>();
     static final List<String> events = new CopyOnWriteArrayList<>();
     static final HeartbeatMonitor heartbeatMonitor = new HeartbeatMonitor();
     static final ChunkRecoveryManager recoveryManager = new ChunkRecoveryManager(chunks);
@@ -85,6 +92,7 @@ public class Coordinator {
     static volatile int dashboardPort = 50001;
     static volatile long abortBroadcastNanos;
     static volatile long searchFinishedNanos;
+    static volatile CountDownLatch abortAckLatch = new CountDownLatch(0);
 
     public static void main(String[] args) throws Exception {
         CoordinatorRuntime.run(args);
@@ -130,6 +138,39 @@ public class Coordinator {
         if (worker == null || worker.lastMeasuredHashesPerSecond <= 0) return MIN_CHUNK_SIZE;
         long targetSize = (long) (worker.lastMeasuredHashesPerSecond * (TARGET_CHUNK_MILLIS / 1000.0));
         return Math.max(MIN_CHUNK_SIZE, Math.min(CHUNK_SIZE, targetSize));
+    }
+
+    static boolean chunkLeaseExpired(String workerId) {
+        WorkerSession worker = workers.get(workerId);
+        return worker != null && worker.activeChunkId >= 0
+                && System.currentTimeMillis() - worker.lastProgressMillis >= CHUNK_LEASE_TIMEOUT_MILLIS;
+    }
+
+    static void prepareAbortAcknowledgements(List<WorkerSession> sessions) {
+        awaitingAbortAcks.clear();
+        sessions.forEach(session -> awaitingAbortAcks.put(session.workerId, session));
+        abortAckLatch = new CountDownLatch(sessions.size());
+    }
+
+    static boolean acknowledgeAbort(WorkerSession session) {
+        if (!awaitingAbortAcks.remove(session.workerId, session)) return false;
+        abortAckLatch.countDown();
+        return true;
+    }
+
+    static void awaitAbortAcknowledgements() {
+        CountDownLatch latch = abortAckLatch;
+        try {
+            latch.await(900, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        new ConcurrentHashMap<>(awaitingAbortAcks).forEach((workerId, session) -> {
+            if (!awaitingAbortAcks.remove(workerId, session)) return;
+            recordEvent("ABORT_ACK_TIMEOUT from " + workerId + " at " + session.socket.getRemoteSocketAddress());
+            System.err.println("No ABORT_ACK received from " + workerId + " before the 900 ms deadline.");
+        });
+        awaitingAbortAcks.clear();
     }
 
     static boolean allChunksDone() {

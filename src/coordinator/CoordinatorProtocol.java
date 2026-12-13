@@ -9,7 +9,9 @@ import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 
 /** Handles worker registration, messages, chunk assignment, results, and failures. */
@@ -92,7 +94,7 @@ final class CoordinatorProtocol {
                 }
                 case "READY" -> assignNextChunk(session);
                 case "RESULT" -> handleResult(session.workerId, line);
-                case "ABORT_ACK" -> handleAbortAck(session.workerId, line);
+                case "ABORT_ACK" -> handleAbortAck(session, line);
                 default -> { }
             }
         }
@@ -106,6 +108,10 @@ final class CoordinatorProtocol {
         }
         session.activeChunkId = chunk.id;
         session.activeChunkSize = chunk.to - chunk.from;
+        session.chunkProgress = 0;
+        session.progressChunkId = chunk.id;
+        session.lastReportedProgress = 0;
+        session.lastProgressMillis = System.currentTimeMillis();
         chunk.lastAssignedSize = chunk.to - chunk.from;
         Coordinator.observedChunkSizes.add(chunk.lastAssignedSize);
         if (Coordinator.reportRecorder != null) Coordinator.reportRecorder.markSearchStarted();
@@ -169,7 +175,13 @@ final class CoordinatorProtocol {
             return;
         }
         Coordinator.WorkerSession worker = Coordinator.workers.get(workerId);
-        if (worker != null) worker.activeChunkSize = 0;
+        if (worker != null) {
+            worker.activeChunkSize = 0;
+            worker.activeChunkId = -1;
+            worker.chunkProgress = 0;
+            worker.progressChunkId = -1;
+            worker.lastReportedProgress = 0;
+        }
         Coordinator.recordEvent("Completed chunk " + chunkId + " generation " + generation + " by " + workerId);
         if (resultType.equals("FOUND")) acceptMatch(parts[4], workerId);
         else completeSearchIfDone();
@@ -196,7 +208,9 @@ final class CoordinatorProtocol {
         Coordinator.found.set(true);
         Coordinator.abortBroadcastNanos = System.nanoTime();
         Coordinator.recordEvent("FOUND " + plaintext + " by " + finderId + "; ABORT broadcast started");
-        broadcast("ABORT");
+        List<Coordinator.WorkerSession> sessions = new ArrayList<>(Coordinator.workers.values());
+        Coordinator.prepareAbortAcknowledgements(sessions);
+        sessions.forEach(session -> session.send("ABORT"));
         Coordinator.closeServer();
     }
 
@@ -218,12 +232,14 @@ final class CoordinatorProtocol {
         synchronized (Coordinator.chunks) {
             Coordinator.WorkerSession session = Coordinator.workers.get(workerId);
             if (session == null) return;
-            if (Coordinator.heartbeatMonitor.elapsedMillis(workerId) < FailureDetector.FAILED_AFTER_MS) {
+            boolean heartbeatExpired = Coordinator.heartbeatMonitor.elapsedMillis(workerId) >= FailureDetector.FAILED_AFTER_MS;
+            boolean leaseExpired = Coordinator.chunkLeaseExpired(workerId);
+            if (!heartbeatExpired && !leaseExpired) {
                 Coordinator.heartbeatMonitor.setStatus(workerId, WorkerStatus.ALIVE);
                 return;
             }
             System.out.println("Worker " + workerId + " status: " + status);
-            failWorker(workerId, session, "heartbeat timeout");
+            failWorker(workerId, session, leaseExpired ? "chunk lease timeout" : "heartbeat timeout");
         }
     }
 
@@ -243,8 +259,17 @@ final class CoordinatorProtocol {
                 if (activeChunkId >= 0 && hashesPerSecond > 0) {
                     session.lastMeasuredHashesPerSecond = hashesPerSecond;
                 }
-                session.activeChunkId = activeChunkId;
-                session.chunkProgress = chunkProgress;
+                if (activeChunkId >= 0) {
+                    if (session.progressChunkId != activeChunkId || chunkProgress > session.lastReportedProgress) {
+                        session.progressChunkId = activeChunkId;
+                        session.lastReportedProgress = chunkProgress;
+                        session.lastProgressMillis = System.currentTimeMillis();
+                    }
+                    session.activeChunkId = activeChunkId;
+                    session.chunkProgress = chunkProgress;
+                } else if (session.activeChunkId < 0) {
+                    session.chunkProgress = chunkProgress;
+                }
                 session.lastHeartbeatMillis = System.currentTimeMillis();
                 Coordinator.heartbeatMonitor.heartbeat(session.workerId);
             } catch (NumberFormatException ignored) {
@@ -252,7 +277,7 @@ final class CoordinatorProtocol {
         }
     }
 
-    private static void handleAbortAck(String workerId, String line) {
+    private static void handleAbortAck(Coordinator.WorkerSession session, String line) {
         String[] parts = line.split(" ");
         if (parts.length != 3 || Coordinator.abortBroadcastNanos == 0) return;
         long localElapsedMs;
@@ -260,8 +285,11 @@ final class CoordinatorProtocol {
         catch (NumberFormatException e) { return; }
         long coordinatorElapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
                 System.nanoTime() - Coordinator.abortBroadcastNanos);
-        Coordinator.recordEvent("ABORT_ACK from " + workerId + ": local stop " + localElapsedMs
-                + " ms; coordinator measured " + coordinatorElapsedMs + " ms from broadcast");
+        if (!Coordinator.acknowledgeAbort(session)) return;
+        String acknowledgement = "ABORT_ACK from " + session.workerId + ": local stop " + localElapsedMs
+                + " ms; coordinator measured " + coordinatorElapsedMs + " ms from broadcast";
+        Coordinator.recordEvent(acknowledgement);
+        System.out.println(acknowledgement);
     }
 
     private static void failWorker(String workerId, Coordinator.WorkerSession expected, String reason) {
