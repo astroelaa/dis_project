@@ -42,14 +42,14 @@ Every worker must use the same target hash, character set, and length as the coo
 
 ### 4. Open the dashboard
 
-On any PC on the same network, open `http://192.168.1.50:50001` using PC 1's IP. The dashboard shows coordinator state, connected workers, each worker's address and health, available cores, live hashes per second, heartbeat age, and keyspace progress. Progress and throughput update with worker heartbeats, about once per second.
+On any PC on the same network, open `http://192.168.1.50:50001` using PC 1's IP. The dashboard shows coordinator state, connected workers, each worker's address and health, available cores, live hashes per second, heartbeat age, chunk assignments, events, and keyspace progress. It also provides a worker-command builder, per-device hardware form, note saving, and evidence downloads. Progress and throughput update about once per second.
 
 The coordinator window should show workers connecting and chunks being assigned. Once any worker finds the password, the coordinator broadcasts `ABORT`; the workers stop their local search threads and exit.
 
 ## How the program works
 
 1. The coordinator maps every candidate to an integer index from `0` through `N^L - 1`, where `N` is the character-set size and `L` is the password length.
-2. It divides the indexes into half-open ranges. The coordinator adapts each assignment to the worker's measured throughput, targeting about two seconds of work and clamping ranges between 50,000 and 500,000 candidates. A worker sends `READY`; the coordinator assigns the next available range. Every split preserves the exact index ranges, so recovery can reassign unfinished work without gaps or overlaps.
+2. It divides the indexes into half-open ranges. The coordinator adapts each assignment to that worker's measured throughput, targeting about two seconds of work and clamping ranges between 1,000 and 500,000 candidates by default. A worker sends `READY`; the coordinator assigns the next available range. Every split preserves the exact index ranges, so recovery can reassign unfinished work without gaps or overlaps.
 3. The worker splits that range across its available CPU cores. Each search thread owns its own `MessageDigest`, converts indexes back to strings, and compares SHA-256 hashes.
 4. Workers send a heartbeat every second. It includes health, throughput, active chunk ID, and candidates checked in that chunk.
 5. A completed range is reported as `NOTFOUND`. A matching candidate is reported as `FOUND`; the coordinator verifies it and broadcasts `ABORT`.
@@ -71,6 +71,8 @@ The coordinator window should show workers connecting and chunks being assigned.
 
 Use the default character set `abcdefghijklmnopqrstuvwxyz0123456789` and length `5`.
 
+The assignment PDF's alphabet example is printed as `abcdefgijklmnopqrstuvwxyz0123456789`, which omits `h` and has 35 characters even though it says `N = 36`. The commands in this README use the 36-character alphabet above. Confirm the intended alphabet with the instructor before collecting official measurements; coordinator and workers must use the same exact string.
+
 | Case | Target hash | Expected result |
 | --- | --- | --- |
 | Lower bound | `ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2` | `aaaaa` |
@@ -90,17 +92,19 @@ Implemented: parallel local search, dynamic worker registration, throughput-base
 
 The coordinator now starts recording automatically. It assigns a unique ID to each coordinator process, classifies the four standard length-5 vectors from their actual hash/length/alphabet, records a status sample every second, and logs assignment sizes, worker connections, recovery events, and ABORT acknowledgements. Unknown configurations remain `Custom / Unclassified Run`. Disconnect and heartbeat-timeout events automatically label the run as the corresponding recovery test.
 
-Evidence is appended on the coordinator PC under `report-data/runs.jsonl` and `report-data/samples.csv`. It survives dashboard refreshes and later coordinator runs. The folder is ignored by Git so private machine details and measurements are not accidentally committed. The dashboard can download the accumulated evidence as Markdown, CSV, JSONL, or ZIP. Saved notes are appended to the JSONL history. Dashboard screenshots are not embedded in the ZIP; capture and save those separately with the report evidence.
+Evidence is appended on the coordinator PC under `report-data/runs.jsonl` and `report-data/samples.csv`. It survives dashboard refreshes and later coordinator runs. The folder is ignored by Git so private machine details and measurements are not accidentally committed. The dashboard can download the accumulated evidence as Markdown, CSV, JSONL, or ZIP. Saved notes and manually entered per-device model, processor, physical-core, installed-memory, and OS details are tied to the active run. The Markdown and ZIP include a physical-device specifications table. Dashboard screenshots are not embedded in the ZIP; capture and save those separately with the report evidence.
 
 After the coordinator exits, export the accumulated history from the same project folder with `java -cp out coordinator.ReportExport zip`. Replace `zip` with `md`, `csv`, or `jsonl`; an optional second argument chooses an output path. This reads the saved history and does not start another search. For a recovery run that will not finish its full search, press Ctrl+C in the coordinator terminal after collecting the recovery evidence; the shutdown hook records a final `STOPPED` result before the export. A forced process kill may not run that hook.
 
 Optionally label a run from its actual physical setup by placing a Java property before `-cp`, for example:
 
 ```powershell
-java -Dreport.label="2 physical worker PCs" -cp out coordinator.Coordinator <TARGET_HASH> <CHARSET> <LENGTH> 50000 50001
+java -Dreport.label="2 devices" -cp out coordinator.Coordinator <TARGET_HASH> <CHARSET> <LENGTH> 50000 50001
 ```
 
-The label is descriptive only; it does not verify physical devices or calculate a speedup. Count only real computers that performed worker computation, and record each device's actual model, physical cores, RAM, and OS in dashboard notes. Java reports the OS, architecture, JVM-visible processors, and JVM maximum heap where available; JVM processor count and heap are not the same as physical core count and installed RAM. Do not report the official length-6 stress case as passed until it has been run with the instructor's live hash on the physical cluster.
+The label is descriptive only; it does not verify physical devices or calculate a speedup. For the assignment's physical-device speedup, run separate exhaustion searches with one, two, three, and all available distinct worker PCs. Keep the coordinator setup, target, alphabet, length, and worker settings the same; only add/remove physical workers between runs. Add `-Dreport.label="1 device"`, `"2 devices"`, `"3 devices"`, or the actual full-team count such as `"4 devices"` before `-cp` on each coordinator command. The number means distinct physical worker devices actually hashing; list the coordinator separately in the hardware table. Wait for `EXHAUSTED` in every run. Compare elapsed times with `speedup = one-device elapsed / multi-device elapsed`. Do not use simulated workers on one PC as physical-device evidence.
+
+Count only real computers that performed worker computation, and enter each device's actual model, processor, physical cores, installed RAM, and OS in the dashboard's device form. Java reports the hostname when available, OS, architecture, JVM-visible processors, and JVM maximum heap; JVM processor count and heap are not the same as physical core count and installed RAM. Do not report the official length-6 stress case as passed until it has been run with the instructor's live hash on the physical cluster.
 
 For a controlled chunk-size experiment, keep the same exhausted search and hardware, and run separate coordinator processes with fixed minimum and maximum sizes. Example for 100,000 candidates:
 
@@ -108,7 +112,7 @@ For a controlled chunk-size experiment, keep the same exhausted search and hardw
 java -Dsearch.chunk.min=100000 -Dsearch.chunk.max=100000 -Dreport.label="1 device chunk 100k" -cp out coordinator.Coordinator 0000000000000000000000000000000000000000000000000000000000000000 abcdefghijklmnopqrstuvwxyz0123456789 5 50000 50001
 ```
 
-Repeat with both chunk values set to `250000`, `500000`, and (optionally) `1000000`. Repeat each setting on the same device setup. The Markdown export summarizes completed exhaustion runs by configured chunk range. The completion time excludes the coordinator's short dashboard shutdown delay. For distributed speedup, label runs `1 device`, `2 devices`, and `3 devices`; only count distinct physical computers that actually ran workers. The Markdown export calculates means and speedups from completed exhaustion runs whose labels state those counts. It also marks runs without an end record as incomplete. Use `-Dreport.label="1 thread"` and `-Dreport.label="8 threads"` to summarize single-machine thread comparisons, while setting the worker thread count with `-Dworker.threads=1` or `-Dworker.threads=8` on the worker command.
+Repeat with both chunk values set to `250000`, `500000`, and (optionally) `1000000`. Use the same target, physical worker set, thread settings, and network for every size; wait for exhaustion each time. Smaller chunks reduce the amount of work held by a slow worker but increase assignment/message overhead. Larger chunks reduce that overhead but can make other workers wait longer for a slow device's final chunk. The Markdown export summarizes completed exhaustion runs by configured chunk range, elapsed time, and assignments so you can discuss the measured tradeoff. The completion time excludes the coordinator's short dashboard shutdown delay. The export calculates speedups from completed exhaustion runs whose labels state physical-device counts and marks runs without an end record as incomplete. Use `-Dreport.label="1 thread"` and `-Dreport.label="8 threads"` to summarize single-machine thread comparisons, while setting the worker thread count with `-Dworker.threads=1` or `-Dworker.threads=8` on the worker command.
 
 ### Run an Android worker with Termux
 
@@ -124,4 +128,4 @@ javac -encoding UTF-8 -d out src/worker/Util.java src/worker/Worker.java
 java -cp out worker.Worker <COORDINATOR_IP> 50000 MOBILE-01 <CHARSET> <LENGTH> <TARGET_SHA256>
 ```
 
-Replace the placeholders with the coordinator's current LAN IP and the exact same charset, length, and target hash used by that run. Keep Termux open during the search. The coordinator starts unknown workers with a short probe range, then adapts later assignments from their reported throughput. Chunks range from 50,000 to 500,000 candidates, target about two seconds of work, and recovered ranges are reassigned intact.
+Replace the placeholders with the coordinator's current LAN IP and the exact same charset, length, and target hash used by that run. Keep Termux open during the search. The coordinator starts unknown workers with a 1,000-candidate probe, then adapts later assignments from their reported throughput. Default chunks range from 1,000 to 500,000 candidates and target about two seconds; the lower minimum lets a slower phone receive smaller assignments than faster PCs. Recovered ranges are reassigned intact. Measure throughput on the actual phone because identical chunk durations cannot be guaranteed across different devices.

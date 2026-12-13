@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Coordinator {
     static final long CHUNK_SIZE = Long.getLong("search.chunk.max", 500000L);
-    static final long MIN_CHUNK_SIZE = Long.getLong("search.chunk.min", 50000L);
+    static final long MIN_CHUNK_SIZE = Long.getLong("search.chunk.min", 1000L);
     static final long TARGET_CHUNK_MILLIS = Long.getLong("search.chunk.targetMillis", 2000L);
 
     public static class Chunk {
@@ -76,6 +76,8 @@ public class Coordinator {
     static String configuredCharset;
     static int configuredLength;
     static String configuredHash;
+    static volatile int coordinatorPort = 50000;
+    static volatile int dashboardPort = 50001;
     static volatile long abortBroadcastNanos;
     static volatile long searchFinishedNanos;
 
@@ -100,6 +102,8 @@ public class Coordinator {
         int length = args.length > 2 ? Integer.parseInt(args[2]) : 5;
         int port = args.length > 3 ? Integer.parseInt(args[3]) : 50000;
         int dashboardPort = args.length > 4 ? Integer.parseInt(args[4]) : 50001;
+        Coordinator.coordinatorPort = port;
+        Coordinator.dashboardPort = dashboardPort;
         if (charset.isEmpty()) throw new IllegalArgumentException("CHARSET cannot be empty");
         if (length <= 0) throw new IllegalArgumentException("LENGTH must be greater than zero");
         if (targetHash == null || targetHash.trim().length() != 64) {
@@ -174,6 +178,11 @@ public class Coordinator {
 
         if (found.get()) System.out.println("FOUND: " + foundPlaintext);
         else System.out.println("NOT FOUND - keyspace exhausted");
+        if (reportRecorder != null) {
+            System.out.printf(Locale.ROOT, "Search elapsed: %.3f seconds%n", reportRecorder.elapsedSeconds());
+            System.out.println("Peak connected worker processes: " + reportRecorder.maxObservedWorkers());
+            System.out.println("Peak reported worker threads: " + reportRecorder.maxObservedWorkerThreads());
+        }
     }
 
     static void handleWorker(Socket socket) {

@@ -53,7 +53,8 @@ public class Worker {
         threadLimit = workerThreads;
         String encodedCharset = Base64.getEncoder().encodeToString(charset.getBytes(StandardCharsets.UTF_8));
         Runtime runtime = Runtime.getRuntime();
-        String environment = System.getProperty("os.name") + "|" + System.getProperty("os.version")
+        String hostName = System.getenv().getOrDefault("HOSTNAME", System.getenv().getOrDefault("COMPUTERNAME", "unknown"));
+        String environment = "host=" + hostName + "|" + System.getProperty("os.name") + "|" + System.getProperty("os.version")
                 + "|" + System.getProperty("os.arch") + "|jvmProcessors=" + runtime.availableProcessors()
                 + "|maxMemoryBytes=" + runtime.maxMemory();
         String encodedEnvironment = Base64.getEncoder().encodeToString(environment.getBytes(StandardCharsets.UTF_8));

@@ -58,6 +58,12 @@ public final class RunRecorder implements AutoCloseable {
     public String runId() { return runId; }
     public String classification() { return classification; }
     public String label() { return label; }
+    public long maxObservedWorkers() { return maxObservedWorkers.get(); }
+    public long maxObservedWorkerThreads() { return maxObservedWorkerThreads.get(); }
+    public double elapsedSeconds() {
+        long end = Coordinator.searchFinishedNanos == 0 ? System.nanoTime() : Coordinator.searchFinishedNanos;
+        return Math.max(0, Math.round((end - startedNanos) / 1_000_000.0) / 1000.0);
+    }
 
     public synchronized void recordSample() {
         if (closed) return;
@@ -93,6 +99,16 @@ public final class RunRecorder implements AutoCloseable {
     public synchronized void addNote(String note) throws IOException {
         append(JSONL, "{\"type\":\"NOTE\",\"runId\":\"" + runId + "\",\"at\":\"" + Instant.now()
                 + "\",\"note\":\"" + escape(note) + "\"}\n");
+    }
+
+    public synchronized void addDeviceSpecifications(String deviceId, String role, String model,
+                                                       String processor, String physicalCores,
+                                                       String installedMemory, String operatingSystem) throws IOException {
+        append(JSONL, "{\"type\":\"DEVICE\",\"runId\":\"" + runId + "\",\"at\":\"" + Instant.now()
+                + "\",\"deviceId\":\"" + escape(deviceId) + "\",\"role\":\"" + escape(role)
+                + "\",\"model\":\"" + escape(model) + "\",\"processor\":\"" + escape(processor)
+                + "\",\"physicalCores\":\"" + escape(physicalCores) + "\",\"installedMemory\":\""
+                + escape(installedMemory) + "\",\"operatingSystem\":\"" + escape(operatingSystem) + "\"}\n");
     }
 
     @Override public synchronized void close() {
@@ -153,8 +169,30 @@ public final class RunRecorder implements AutoCloseable {
         appendSpeedups(report, ends, false);
         appendSpeedups(report, ends, true);
         appendChunkMeasurements(report, starts, ends);
+        appendDeviceSpecifications(report, lines);
         report.append("\n## Raw evidence\n\n```jsonl\n").append(new String(content, StandardCharsets.UTF_8)).append("```\n");
         return report.toString();
+    }
+
+    private static void appendDeviceSpecifications(StringBuilder report, String[] lines) {
+        List<String> devices = new ArrayList<>();
+        for (String line : lines) {
+            if (!"DEVICE".equals(string(line, "type"))) continue;
+            devices.add("| " + markdownCell(string(line, "deviceId")) + " | "
+                    + markdownCell(string(line, "role")) + " | " + markdownCell(string(line, "model")) + " | "
+                    + markdownCell(string(line, "processor")) + " | " + markdownCell(string(line, "physicalCores")) + " | "
+                    + markdownCell(string(line, "installedMemory")) + " | "
+                    + markdownCell(string(line, "operatingSystem")) + " |");
+        }
+        if (devices.isEmpty()) return;
+        report.append("\n## Physical device specifications (entered by team)\n\n")
+                .append("| Device ID | Role | Model | Processor | Physical cores | Installed memory | Operating system |\n")
+                .append("|---|---|---|---|---:|---:|---|\n");
+        devices.forEach(device -> report.append(device).append('\n'));
+    }
+
+    private static String markdownCell(String value) {
+        return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ");
     }
 
     private static void appendChunkMeasurements(StringBuilder report, Map<String, String> starts, Map<String, String> ends) {
@@ -217,11 +255,6 @@ public final class RunRecorder implements AutoCloseable {
                 + number(snapshot, "observedMinChunkSize") + "," + number(snapshot, "observedMaxChunkSize") + ","
                 + maxObservedWorkers.get() + "," + maxObservedWorkerThreads.get() + "\n";
         append(CSV, row);
-    }
-
-    private double elapsedSeconds() {
-        long end = Coordinator.searchFinishedNanos == 0 ? System.nanoTime() : Coordinator.searchFinishedNanos;
-        return Math.max(0, Math.round((end - startedNanos) / 1_000_000.0) / 1000.0);
     }
 
     private static String classify(String hash, int length, String charset) {
