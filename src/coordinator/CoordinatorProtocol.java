@@ -101,6 +101,7 @@ final class CoordinatorProtocol {
         session.activeChunkSize = chunk.to - chunk.from;
         chunk.lastAssignedSize = chunk.to - chunk.from;
         Coordinator.observedChunkSizes.add(chunk.lastAssignedSize);
+        if (Coordinator.reportRecorder != null) Coordinator.reportRecorder.markSearchStarted();
         session.send("TASK " + chunk.id + " " + chunk.generation + " " + chunk.from + " " + chunk.to);
         long chunkSize = chunk.to - chunk.from;
         System.out.println("Assigned chunk " + chunk.id + " (generation " + chunk.generation
@@ -153,13 +154,17 @@ final class CoordinatorProtocol {
 
         Coordinator.Chunk chunk = matchingChunk(workerId, chunkId, generation);
         if (chunk == null) {
+            if (resultType.equals("FOUND")) {
+                acceptMatch(parts[4], workerId);
+                return;
+            }
             System.out.println("Ignored stale/invalid result from " + workerId + " for chunk " + chunkId);
             return;
         }
         Coordinator.WorkerSession worker = Coordinator.workers.get(workerId);
         if (worker != null) worker.activeChunkSize = 0;
         Coordinator.recordEvent("Completed chunk " + chunkId + " generation " + generation + " by " + workerId);
-        if (resultType.equals("FOUND")) acceptMatch(parts[4]);
+        if (resultType.equals("FOUND")) acceptMatch(parts[4], workerId);
         else completeSearchIfDone();
     }
 
@@ -178,12 +183,12 @@ final class CoordinatorProtocol {
         return null;
     }
 
-    private static void acceptMatch(String plaintext) {
+    private static void acceptMatch(String plaintext, String finderId) {
         Coordinator.foundPlaintext = plaintext;
         Coordinator.searchFinishedNanos = System.nanoTime();
         Coordinator.found.set(true);
         Coordinator.abortBroadcastNanos = System.nanoTime();
-        Coordinator.recordEvent("FOUND " + plaintext + "; ABORT broadcast started");
+        Coordinator.recordEvent("FOUND " + plaintext + " by " + finderId + "; ABORT broadcast started");
         broadcast("ABORT");
         Coordinator.closeServer();
     }
@@ -233,12 +238,17 @@ final class CoordinatorProtocol {
     }
 
     private static void failWorker(String workerId, Coordinator.WorkerSession expected, String reason) {
-        if (!Coordinator.workers.remove(workerId, expected)) return;
+        int recovered;
+        synchronized (Coordinator.chunks) {
+            // Serialize removal with nextChunk's liveness check and assignment.
+            if (!Coordinator.workers.remove(workerId, expected)) return;
+            expected.close();
+            recovered = Coordinator.found.get() || Coordinator.exhausted.get()
+                    ? 0 : Coordinator.recoveryManager.recoverWorker(workerId);
+        }
         Coordinator.heartbeatMonitor.remove(workerId);
-        expected.close();
         if (Coordinator.found.get() || Coordinator.exhausted.get()) return;
         long detectedAt = System.currentTimeMillis();
-        int recovered = Coordinator.recoveryManager.recoverWorker(workerId);
         Coordinator.recordEvent("Worker " + workerId + " failed (" + reason + ") at "
                 + java.time.Instant.ofEpochMilli(detectedAt) + "; address=" + expected.socket.getRemoteSocketAddress()
                 + "; lastHeartbeatAt=" + java.time.Instant.ofEpochMilli(expected.lastHeartbeatMillis)

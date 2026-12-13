@@ -98,6 +98,7 @@ public class Coordinator {
     static Chunk nextChunk(String workerId) {
         synchronized (chunks) {
             WorkerSession worker = workers.get(workerId);
+            if (worker == null || worker.closed.get()) return null;
             long requestedSize = recommendedChunkSize(worker);
             for (int i = 0; i < chunks.size(); i++) {
                 Chunk chunk = chunks.get(i);

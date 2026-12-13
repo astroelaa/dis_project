@@ -17,6 +17,7 @@ public class Worker {
     static volatile long activeChunkId = -1;
     static volatile long activeSearchStartedNanos = 0;
     static final AtomicLong activeChunkProgress = new AtomicLong();
+    static final AtomicBoolean abortAckSent = new AtomicBoolean(false);
     static volatile int threadLimit = Runtime.getRuntime().availableProcessors();
     static volatile boolean disableHeartbeat;
 
@@ -42,6 +43,7 @@ public class Worker {
 
         globalCancelled = false;
         notFound = false;
+        abortAckSent.set(false);
 
         try (Socket socket = new Socket(host, port)) {
         BufferedReader in = new BufferedReader(new InputStreamReader(
@@ -129,7 +131,7 @@ public class Worker {
                     case "DONE" -> incoming.poll(2, TimeUnit.SECONDS);
                     case "ERROR" -> { break searchLoop; }
                     case "TASK" -> {
-                        if (handleTask(msg, out, outputLock, length, charset, targetHash)) {
+                        if (handleTask(msg, out, outputLock, workerName, length, charset, targetHash)) {
                             break searchLoop;
                         }
                     }
@@ -145,7 +147,7 @@ public class Worker {
 
                 System.out.println("Global cancellation completed in "
                         + elapsedMs + " ms");
-                send(out, outputLock, "ABORT_ACK " + workerName + " " + elapsedMs);
+                sendAbortAck(out, outputLock, workerName, elapsedMs);
             }
             heartbeatScheduler.shutdownNow();
             try { socket.close(); } catch (IOException ignored) {}
@@ -161,8 +163,15 @@ public class Worker {
         }
     }
 
+    private static void sendAbortAck(PrintWriter out, Object outputLock, String workerName, long elapsedMs) {
+        if (abortAckSent.compareAndSet(false, true)) {
+            send(out, outputLock, "ABORT_ACK " + workerName + " " + elapsedMs);
+        }
+    }
+
     private static boolean handleTask(String message, PrintWriter out, Object outputLock,
-                                      int length, String charset, String targetHash) throws Exception {
+                                      String workerName, int length, String charset,
+                                      String targetHash) throws Exception {
         String[] parts = message.split(" ");
         if (parts.length != 5) return false;
 
@@ -186,10 +195,12 @@ public class Worker {
             }
             activeSearchStartedNanos = 0;
             activeChunkId = -1;
+            currentHashesPerSecond = 0;
         }
 
         if (found != null) {
             send(out, outputLock, "RESULT " + id + " " + generation + " FOUND " + found);
+            sendAbortAck(out, outputLock, workerName, 0);
             System.out.println("FOUND PASSWORD: " + found);
             return true;
         }

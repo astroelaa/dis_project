@@ -29,7 +29,7 @@ public final class RunRecorder implements AutoCloseable {
     private final String runId = UUID.randomUUID().toString();
     private final String label = System.getProperty("report.label", "");
     private final DashboardServer dashboard;
-    private final long startedNanos = System.nanoTime();
+    private volatile long startedNanos;
     private final ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "report-recorder");
         thread.setDaemon(true);
@@ -61,8 +61,14 @@ public final class RunRecorder implements AutoCloseable {
     public long maxObservedWorkers() { return maxObservedWorkers.get(); }
     public long maxObservedWorkerThreads() { return maxObservedWorkerThreads.get(); }
     public double elapsedSeconds() {
+        long start = startedNanos;
+        if (start == 0) return 0;
         long end = Coordinator.searchFinishedNanos == 0 ? System.nanoTime() : Coordinator.searchFinishedNanos;
-        return Math.max(0, Math.round((end - startedNanos) / 1_000_000.0) / 1000.0);
+        return Math.max(0, Math.round((end - start) / 1_000_000.0) / 1000.0);
+    }
+
+    public void markSearchStarted() {
+        if (startedNanos == 0) startedNanos = System.nanoTime();
     }
 
     public synchronized void recordSample() {

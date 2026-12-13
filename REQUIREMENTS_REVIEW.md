@@ -29,6 +29,18 @@ Recovery and cancellation must be demonstrated on physical devices for grading. 
 
 The brief's literal alphabet `abcdefgijklmnopqrstuvwxyz0123456789` omits `h` and contains 35 characters, despite stating `N = 36`. The current project default is `abcdefghijklmnopqrstuvwxyz0123456789` (36 characters). Confirm the required alphabet, then use the exact same string on the coordinator and all workers for official results.
 
+## Audit follow-up — 2026-12-13
+
+The audit's five local code findings were confirmed and fixed:
+
+- Chunk scheduling now checks that the worker session is still registered while holding the chunk lock, so a removed worker cannot receive a new lease during failure recovery.
+- Search elapsed time begins when the first chunk is assigned, not when the coordinator starts waiting for workers.
+- A SHA-256-verified `FOUND` result is accepted even if its chunk lease has become stale; the hash match is valid independently of chunk ownership.
+- The finding worker sends one abort acknowledgement after it has stopped its local search. Other workers continue to acknowledge the coordinator's broadcast.
+- The worker resets its advertised throughput after finishing a range, so idle workers report 0 H/s.
+
+Post-fix local checks passed: all four standard vectors; stale-generation verified `FOUND` broadcasting `ABORT`; a 1.5-second delayed worker start excluded from search elapsed time (recorded 0.068 s); the finding worker's acknowledgement (1 ms coordinator-measured); 0 H/s on an idle-worker heartbeat; and the removed-worker assignment interleaving. These are local regressions, not physical-cluster proof. This repository still does not contain a committed automated test suite; these checks were run with temporary local harnesses.
+
 ## Refactor scope
 
 The coordinator source is divided into `Coordinator.java` (shared state and chunk scheduling), `CoordinatorRuntime.java` (arguments and server lifecycle), and `CoordinatorProtocol.java` (worker protocol and search events). The launch class remains `coordinator.Coordinator`; the command-line format, network messages, dashboard API, and report data format are unchanged.
