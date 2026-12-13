@@ -166,8 +166,8 @@ public final class RunRecorder implements AutoCloseable {
                     .append(" | ").append(end == null ? "" : number(end, "maxObservedWorkers"))
                     .append(" | ").append(end == null ? "" : number(end, "maxObservedWorkerThreads")).append(" |\n");
         }
-        appendSpeedups(report, ends, false);
-        appendSpeedups(report, ends, true);
+        appendSpeedups(report, starts, ends, false);
+        appendSpeedups(report, starts, ends, true);
         appendChunkMeasurements(report, starts, ends);
         appendDeviceSpecifications(report, lines);
         report.append("\n## Raw evidence\n\n```jsonl\n").append(new String(content, StandardCharsets.UTF_8)).append("```\n");
@@ -175,20 +175,22 @@ public final class RunRecorder implements AutoCloseable {
     }
 
     private static void appendDeviceSpecifications(StringBuilder report, String[] lines) {
-        List<String> devices = new ArrayList<>();
+        Map<String, String> devices = new LinkedHashMap<>();
         for (String line : lines) {
             if (!"DEVICE".equals(string(line, "type"))) continue;
-            devices.add("| " + markdownCell(string(line, "deviceId")) + " | "
+            String deviceId = string(line, "deviceId");
+            String row = "| " + markdownCell(deviceId) + " | "
                     + markdownCell(string(line, "role")) + " | " + markdownCell(string(line, "model")) + " | "
                     + markdownCell(string(line, "processor")) + " | " + markdownCell(string(line, "physicalCores")) + " | "
                     + markdownCell(string(line, "installedMemory")) + " | "
-                    + markdownCell(string(line, "operatingSystem")) + " |");
+                    + markdownCell(string(line, "operatingSystem")) + " |";
+            devices.put(deviceId, row);
         }
         if (devices.isEmpty()) return;
         report.append("\n## Physical device specifications (entered by team)\n\n")
                 .append("| Device ID | Role | Model | Processor | Physical cores | Installed memory | Operating system |\n")
                 .append("|---|---|---|---|---:|---:|---|\n");
-        devices.forEach(device -> report.append(device).append('\n'));
+        devices.values().forEach(device -> report.append(device).append('\n'));
     }
 
     private static String markdownCell(String value) {
@@ -203,45 +205,66 @@ public final class RunRecorder implements AutoCloseable {
             String start = starts.get(entry.getKey());
             if (start == null) continue;
             String range = number(start, "minChunkSize") + "-" + number(start, "maxChunkSize");
-            groups.computeIfAbsent(range, ignored -> new ArrayList<>()).add(new double[]{
+            String label = string(end, "label");
+            String groupingKey = range + "\t" + label + "\t" + searchConfiguration(start);
+            groups.computeIfAbsent(groupingKey, ignored -> new ArrayList<>()).add(new double[]{
                     Double.parseDouble(number(end, "elapsedSeconds")),
                     Double.parseDouble(number(end, "assignmentCount"))});
         }
         if (groups.isEmpty()) return;
         report.append("\n## Exhaustion results by configured chunk range\n\nCompare rows only when the alphabet, length, hash, and physical hardware were kept the same. Adaptive runs use a range; fixed-size runs set the minimum and maximum to the same value.\n\n")
-                .append("| Minimum-maximum candidates | Runs | Mean elapsed (s) | Mean assignments |\n|---:|---:|---:|---:|\n");
+                .append("| Minimum-maximum candidates | Setup label | Search configuration | Runs | Mean elapsed (s) | Mean assignments |\n|---:|---|---|---:|---:|---:|\n");
         for (Map.Entry<String, List<double[]>> entry : groups.entrySet()) {
             double elapsed = entry.getValue().stream().mapToDouble(value -> value[0]).average().orElse(0);
             double assignments = entry.getValue().stream().mapToDouble(value -> value[1]).average().orElse(0);
-            report.append("| ").append(entry.getKey()).append(" | ").append(entry.getValue().size()).append(" | ")
+            String[] group = entry.getKey().split("\\t", 3);
+            report.append("| ").append(markdownCell(group[0])).append(" | ").append(markdownCell(group[1]))
+                    .append(" | ").append(markdownCell(group[2])).append(" | ").append(entry.getValue().size()).append(" | ")
                     .append(String.format(java.util.Locale.ROOT, "%.2f", elapsed)).append(" | ")
                     .append(String.format(java.util.Locale.ROOT, "%.1f", assignments)).append(" |\n");
         }
     }
 
-    private static void appendSpeedups(StringBuilder report, Map<String, String> ends, boolean threads) {
-        Map<Integer, List<Double>> measurements = new java.util.TreeMap<>();
-        for (String end : ends.values()) {
+    private static void appendSpeedups(StringBuilder report, Map<String, String> starts,
+                                       Map<String, String> ends, boolean threads) {
+        Map<String, Map<Integer, List<Double>>> configurations = new java.util.TreeMap<>();
+        for (Map.Entry<String, String> entry : ends.entrySet()) {
+            String end = entry.getValue();
+            String start = starts.get(entry.getKey());
+            if (start == null) continue;
             String label = string(end, "label");
             Matcher matcher = Pattern.compile(threads ? "(?i)^\\s*(\\d+)\\s*threads?\\b.*" : "(?i)^\\s*(\\d+)\\s*(?:physical\\s+)?(?:compute\\s+)?devices?\\b.*").matcher(label);
             if (!matcher.matches() || !"EXHAUSTED".equals(string(end, "status"))) continue;
             int count = Integer.parseInt(matcher.group(1));
-            measurements.computeIfAbsent(count, ignored -> new ArrayList<>()).add(Double.parseDouble(number(end, "elapsedSeconds")));
+            String configuration = searchConfiguration(start);
+            configurations.computeIfAbsent(configuration, ignored -> new java.util.TreeMap<>())
+                    .computeIfAbsent(count, ignored -> new ArrayList<>())
+                    .add(Double.parseDouble(number(end, "elapsedSeconds")));
         }
-        if (measurements.isEmpty()) return;
+        if (configurations.isEmpty()) return;
         String unit = threads ? "Threads" : "Labeled physical compute devices";
         String baselineName = threads ? "1 thread" : "1 device";
         report.append("\n## ").append(threads ? "Local thread" : "Distributed device").append(" speedup from exhaustion runs\n\n")
-                .append("Counts come from the optional report label and must be checked against the actual test setup.\n\n| ")
-                .append(unit).append(" | Runs | Mean elapsed (s) | Speedup vs baseline |\n|---:|---:|---:|---:|\n");
-        List<Double> baseline = measurements.get(1);
-        double base = baseline == null ? 0 : baseline.stream().mapToDouble(Double::doubleValue).average().orElse(0);
-        for (Map.Entry<Integer, List<Double>> entry : measurements.entrySet()) {
-            double mean = entry.getValue().stream().mapToDouble(Double::doubleValue).average().orElse(0);
-            String speedup = entry.getKey() == 1 ? "1.00x" : base > 0 ? String.format(java.util.Locale.ROOT, "%.2fx", base / mean) : "needs " + baselineName;
-            report.append("| ").append(entry.getKey()).append(" | ").append(entry.getValue().size()).append(" | ")
-                    .append(String.format(java.util.Locale.ROOT, "%.2f", mean)).append(" | ").append(speedup).append(" |\n");
+                .append("Counts come from the optional report label and must be checked against the actual test setup. Each table only combines matching target, alphabet, length, and chunk limits.\n");
+        for (Map.Entry<String, Map<Integer, List<Double>>> configuration : configurations.entrySet()) {
+            report.append("\nSearch configuration: ").append(configuration.getKey())
+                    .append("\n\n| ").append(unit).append(" | Runs | Mean elapsed (s) | Speedup vs baseline |\n|---:|---:|---:|---:|\n");
+            List<Double> baseline = configuration.getValue().get(1);
+            double base = baseline == null ? 0 : baseline.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+            for (Map.Entry<Integer, List<Double>> entry : configuration.getValue().entrySet()) {
+                double mean = entry.getValue().stream().mapToDouble(Double::doubleValue).average().orElse(0);
+                String speedup = entry.getKey() == 1 ? "1.00x" : base > 0 && mean > 0
+                        ? String.format(java.util.Locale.ROOT, "%.2fx", base / mean) : "needs " + baselineName;
+                report.append("| ").append(entry.getKey()).append(" | ").append(entry.getValue().size()).append(" | ")
+                        .append(String.format(java.util.Locale.ROOT, "%.2f", mean)).append(" | ").append(speedup).append(" |\n");
+            }
         }
+    }
+
+    private static String searchConfiguration(String start) {
+        return "L=" + number(start, "length") + ", alphabet=" + string(start, "charset")
+                + ", chunkMin=" + number(start, "minChunkSize") + ", chunkMax=" + number(start, "maxChunkSize")
+                + ", target=" + string(start, "targetHash");
     }
 
     private void writeCsv(String snapshot, String timestamp, double elapsed, String recordType) throws IOException {
