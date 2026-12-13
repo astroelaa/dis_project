@@ -1,6 +1,7 @@
 package coordinator;
 
 import fault_tolerance.WorkerStatus;
+import fault_tolerance.FailureDetector;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -34,12 +35,18 @@ final class CoordinatorProtocol {
             session = new Coordinator.WorkerSession(workerId, socket, out);
             readEnvironment(session, helloParts);
             readCoreCount(session, helloParts);
-            Coordinator.WorkerSession existing = Coordinator.workers.putIfAbsent(workerId, session);
-            if (existing != null) {
+            boolean registered;
+            synchronized (Coordinator.chunks) {
+                registered = !Coordinator.workers.containsKey(workerId);
+                if (registered) {
+                    Coordinator.heartbeatMonitor.register(workerId);
+                    Coordinator.workers.put(workerId, session);
+                }
+            }
+            if (!registered) {
                 session.send("ERROR DUPLICATE_WORKER_ID");
                 return;
             }
-            Coordinator.heartbeatMonitor.register(workerId);
             recordConnection(session);
             System.out.println("Connected: " + workerId + " from " + socket.getRemoteSocketAddress());
             readWorkerMessages(in, session);
@@ -80,8 +87,7 @@ final class CoordinatorProtocol {
             if ((Coordinator.found.get() || Coordinator.exhausted.get()) && !line.startsWith("ABORT_ACK ")) continue;
             switch (line.split(" ", 2)[0]) {
                 case "HEARTBEAT" -> {
-                    Coordinator.heartbeatMonitor.heartbeat(session.workerId);
-                    updateHeartbeat(session.workerId, line);
+                    updateHeartbeat(session, line);
                 }
                 case "READY" -> assignNextChunk(session);
                 case "RESULT" -> handleResult(session.workerId, line);
@@ -203,25 +209,42 @@ final class CoordinatorProtocol {
     }
 
     static void onWorkerStatusChanged(String workerId, WorkerStatus status) {
-        Coordinator.recordEvent("Worker " + workerId + " status " + status);
-        System.out.println("Worker " + workerId + " status: " + status);
-        if (status != WorkerStatus.FAILED) return;
-        Coordinator.WorkerSession session = Coordinator.workers.get(workerId);
-        if (session != null) failWorker(workerId, session, "heartbeat timeout");
+        if (status != WorkerStatus.FAILED) {
+            Coordinator.recordEvent("Worker " + workerId + " status " + status);
+            System.out.println("Worker " + workerId + " status: " + status);
+            return;
+        }
+        synchronized (Coordinator.chunks) {
+            Coordinator.WorkerSession session = Coordinator.workers.get(workerId);
+            if (session == null) return;
+            if (Coordinator.heartbeatMonitor.elapsedMillis(workerId) < FailureDetector.FAILED_AFTER_MS) {
+                Coordinator.heartbeatMonitor.setStatus(workerId, WorkerStatus.ALIVE);
+                return;
+            }
+            System.out.println("Worker " + workerId + " status: " + status);
+            failWorker(workerId, session, "heartbeat timeout");
+        }
     }
 
-    private static void updateHeartbeat(String workerId, String line) {
-        Coordinator.WorkerSession session = Coordinator.workers.get(workerId);
-        if (session == null) return;
-        String[] parts = line.split(" ");
-        if (parts.length != 5) return;
-        try {
-            session.cores = Integer.parseInt(parts[1]);
-            session.hashesPerSecond = Long.parseLong(parts[2]);
-            session.activeChunkId = Long.parseLong(parts[3]);
-            session.chunkProgress = Long.parseLong(parts[4]);
-            session.lastHeartbeatMillis = System.currentTimeMillis();
-        } catch (NumberFormatException ignored) {
+    private static void updateHeartbeat(Coordinator.WorkerSession session, String line) {
+        synchronized (Coordinator.chunks) {
+            if (Coordinator.workers.get(session.workerId) != session || session.closed.get()) return;
+            String[] parts = line.split(" ");
+            if (parts.length != 5) return;
+            try {
+                int cores = Integer.parseInt(parts[1]);
+                long hashesPerSecond = Long.parseLong(parts[2]);
+                long activeChunkId = Long.parseLong(parts[3]);
+                long chunkProgress = Long.parseLong(parts[4]);
+                if (cores < 1 || hashesPerSecond < 0 || activeChunkId < -1 || chunkProgress < 0) return;
+                session.cores = cores;
+                session.hashesPerSecond = hashesPerSecond;
+                session.activeChunkId = activeChunkId;
+                session.chunkProgress = chunkProgress;
+                session.lastHeartbeatMillis = System.currentTimeMillis();
+                Coordinator.heartbeatMonitor.heartbeat(session.workerId);
+            } catch (NumberFormatException ignored) {
+            }
         }
     }
 
@@ -242,11 +265,11 @@ final class CoordinatorProtocol {
         synchronized (Coordinator.chunks) {
             // Serialize removal with nextChunk's liveness check and assignment.
             if (!Coordinator.workers.remove(workerId, expected)) return;
+            Coordinator.heartbeatMonitor.remove(workerId);
             expected.close();
             recovered = Coordinator.found.get() || Coordinator.exhausted.get()
                     ? 0 : Coordinator.recoveryManager.recoverWorker(workerId);
         }
-        Coordinator.heartbeatMonitor.remove(workerId);
         if (Coordinator.found.get() || Coordinator.exhausted.get()) return;
         long detectedAt = System.currentTimeMillis();
         Coordinator.recordEvent("Worker " + workerId + " failed (" + reason + ") at "

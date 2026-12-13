@@ -383,7 +383,7 @@ public final class RunRecorder implements AutoCloseable {
     private static void appendProtocolExplanation(StringBuilder report, String[] lines,
                                                   Map<String, String> starts) {
         report.append("\n## Architecture notes for the report\n\n")
-                .append("**Fault recovery:** The coordinator detects a worker disconnect or missed-heartbeat timeout, returns that worker's unfinished range to the queue, and assigns it again with a higher generation number. Results from an older generation are rejected. Use the event records below as evidence, and identify physical-device tests only when they were actually run on physical devices.\n\n")
+                .append("**Fault recovery:** The coordinator detects a worker disconnect or missed-heartbeat timeout, returns that worker's unfinished range to the queue, and assigns it again with a higher generation number. An old `NOTFOUND` result cannot complete a newer assignment. A `FOUND` result is accepted only after the coordinator verifies its plaintext against the target hash, even if its lease is stale. Use the event records below as evidence, and identify physical-device tests only when they were actually run on physical devices.\n\n")
                 .append("**Global cancellation:** After verifying a match, the coordinator broadcasts `ABORT`. Workers set their shared cancellation flag, stop local hashing threads, and send `ABORT_ACK`. The coordinator logs its measured time from broadcast for each acknowledgement; compare every connected worker's time with the one-second requirement.\n\n")
                 .append("### Recorded recovery and cancellation events\n\n");
         boolean any = false;

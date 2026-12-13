@@ -53,7 +53,7 @@ The coordinator window should show workers connecting and chunks being assigned.
 3. The worker splits that range across its available CPU cores. Each search thread owns its own `MessageDigest`, converts indexes back to strings, and compares SHA-256 hashes.
 4. Workers send a heartbeat every second. It includes health, throughput, active chunk ID, and candidates checked in that chunk.
 5. A completed range is reported as `NOTFOUND`. A matching candidate is reported as `FOUND`; the coordinator verifies it and broadcasts `ABORT`.
-6. If a worker disconnects, the coordinator requeues its unfinished range. A generation number changes when the range is reassigned, so an old result cannot complete a newer assignment.
+6. If a worker disconnects, the coordinator requeues its unfinished range. A generation number changes when the range is reassigned, so an old `NOTFOUND` result cannot complete a newer assignment. The coordinator still accepts a `FOUND` result from a stale generation when its plaintext independently hashes to the configured target.
 
 ## Source file map
 
