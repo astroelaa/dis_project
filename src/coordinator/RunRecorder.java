@@ -159,7 +159,7 @@ public final class RunRecorder implements AutoCloseable {
         for (Map.Entry<String, String> entry : starts.entrySet()) {
             String end = ends.get(entry.getKey());
             String start = entry.getValue();
-            report.append("| ").append(entry.getKey()).append(" | ").append(string(end == null ? start : end, "classification"))
+            report.append("| ").append(entry.getKey()).append(" | ").append(reportClassification(start, end))
                     .append(" | ").append(string(end == null ? start : end, "label"))
                     .append(" | ").append(end == null ? "INCOMPLETE" : string(end, "status"))
                     .append(" | ").append(end == null ? "" : number(end, "elapsedSeconds"))
@@ -169,6 +169,7 @@ public final class RunRecorder implements AutoCloseable {
         appendSpeedups(report, starts, ends, false);
         appendSpeedups(report, starts, ends, true);
         appendChunkMeasurements(report, starts, ends);
+        appendObservedAssignmentSizes(report, lines, starts);
         appendDeviceSpecifications(report, lines);
         report.append("\n## Raw evidence\n\n```jsonl\n").append(new String(content, StandardCharsets.UTF_8)).append("```\n");
         return report.toString();
@@ -193,8 +194,58 @@ public final class RunRecorder implements AutoCloseable {
         devices.values().forEach(device -> report.append(device).append('\n'));
     }
 
+    private static void appendObservedAssignmentSizes(StringBuilder report, String[] lines,
+                                                       Map<String, String> starts) {
+        Pattern assignment = Pattern.compile("Assigned chunk \\d+ generation \\d+ size (\\d+) to ([^ ]+)");
+        Map<String, long[]> sizesByRunAndWorker = new java.util.TreeMap<>();
+        for (String line : lines) {
+            if (!"EVENT".equals(string(line, "type"))) continue;
+            Matcher match = assignment.matcher(string(line, "event"));
+            if (!match.find()) continue;
+            String key = string(line, "runId") + "\t" + match.group(2);
+            long size = Long.parseLong(match.group(1));
+            long[] stats = sizesByRunAndWorker.computeIfAbsent(key,
+                    ignored -> new long[]{0, 0, Long.MAX_VALUE, Long.MIN_VALUE});
+            stats[0]++;
+            stats[1] += size;
+            stats[2] = Math.min(stats[2], size);
+            stats[3] = Math.max(stats[3], size);
+        }
+        report.append("\n## Observed adaptive assignment sizes\n\n")
+                .append("Sizes are taken from coordinator assignment events and grouped by run and worker. Older event records without an explicit size cannot be reconstructed. This table documents adaptive sizing; use the fixed-size exhaustion table above for controlled chunk-size comparisons.\n\n")
+                .append("| Run | Setup label | Worker | Sized assignments | Minimum candidates | Average candidates | Maximum candidates |\n")
+                .append("|---|---|---|---:|---:|---:|---:|\n");
+        if (sizesByRunAndWorker.isEmpty()) {
+            report.append("| No size-bearing assignment events recorded | | | | | | |\n");
+            return;
+        }
+        for (Map.Entry<String, long[]> entry : sizesByRunAndWorker.entrySet()) {
+            String[] parts = entry.getKey().split("\t", 2);
+            String start = starts.get(parts[0]);
+            long[] stats = entry.getValue();
+            String shortRunId = parts[0].substring(0, Math.min(8, parts[0].length()));
+            String label = start == null ? "" : string(start, "label");
+            report.append("| ").append(shortRunId).append(" | ").append(markdownCell(label)).append(" | ")
+                    .append(markdownCell(parts[1])).append(" | ").append(stats[0]).append(" | ")
+                    .append(stats[2]).append(" | ")
+                    .append(String.format(java.util.Locale.ROOT, "%.1f", (double) stats[1] / stats[0]))
+                    .append(" | ").append(stats[3]).append(" |\n");
+        }
+    }
+
     private static String markdownCell(String value) {
         return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ");
+    }
+
+    private static String reportClassification(String start, String end) {
+        String endClassification = end == null ? "" : string(end, "classification");
+        if (endClassification.startsWith("Test 5 -") || endClassification.startsWith("Test 6 -")) {
+            return endClassification;
+        }
+        String configured = classify(string(start, "targetHash"),
+                Integer.parseInt(number(start, "length")), string(start, "charset"));
+        return "Custom / Unclassified Run".equals(configured)
+                ? string(end == null ? start : end, "classification") : configured;
     }
 
     private static void appendChunkMeasurements(StringBuilder report, Map<String, String> starts, Map<String, String> ends) {
