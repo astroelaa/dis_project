@@ -41,6 +41,13 @@ The audit's five local code findings were confirmed and fixed:
 
 Post-fix local checks passed: all four standard vectors; stale-generation verified `FOUND` broadcasting `ABORT`; a 1.5-second delayed worker start excluded from search elapsed time (recorded 0.068 s); the finding worker's acknowledgement (1 ms coordinator-measured); 0 H/s on an idle-worker heartbeat; and the removed-worker assignment interleaving. These are local regressions, not physical-cluster proof. This repository still does not contain a committed automated test suite; these checks were run with temporary local harnesses.
 
+## Follow-up fixes — 2026-12-13
+
+- Chunk requests now carry the requesting `WorkerSession`; scheduling rejects a closed or replaced session even if a new connection has registered with the same worker ID.
+- Recovered ranges are split to the requesting worker's recommended size. The remaining range keeps its recovery metadata, and adjacent ranges retain exact coverage.
+
+Focused local regression checks passed: a replaced session with the same worker ID could not reserve a chunk; a simulated worker at 500 H/s received a 1,000-candidate prefix of a recovered range; a 200,000 H/s worker received a 400,000-candidate prefix of the remainder; and the tail stayed contiguous with recovery metadata preserved. All four standard length-5 vectors also passed after these changes. These are local checks, not real-phone or physical-cluster performance measurements.
+
 ## Refactor scope
 
 The coordinator source is divided into `Coordinator.java` (shared state and chunk scheduling), `CoordinatorRuntime.java` (arguments and server lifecycle), and `CoordinatorProtocol.java` (worker protocol and search events). The launch class remains `coordinator.Coordinator`; the command-line format, network messages, dashboard API, and report data format are unchanged.

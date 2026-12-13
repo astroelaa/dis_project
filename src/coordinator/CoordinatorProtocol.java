@@ -92,7 +92,7 @@ final class CoordinatorProtocol {
     }
 
     private static void assignNextChunk(Coordinator.WorkerSession session) {
-        Coordinator.Chunk chunk = Coordinator.nextChunk(session.workerId);
+        Coordinator.Chunk chunk = Coordinator.nextChunk(session);
         if (chunk == null) {
             session.send("DONE");
             return;

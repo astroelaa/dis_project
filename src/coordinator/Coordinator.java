@@ -95,26 +95,28 @@ public class Coordinator {
         if (recorder != null) recorder.recordEvent(message);
     }
 
-    static Chunk nextChunk(String workerId) {
+    static Chunk nextChunk(WorkerSession session) {
         synchronized (chunks) {
-            WorkerSession worker = workers.get(workerId);
-            if (worker == null || worker.closed.get()) return null;
-            long requestedSize = recommendedChunkSize(worker);
+            if (workers.get(session.workerId) != session || session.closed.get()) return null;
+            long requestedSize = recommendedChunkSize(session);
             for (int i = 0; i < chunks.size(); i++) {
                 Chunk chunk = chunks.get(i);
                 if (chunk.assigned || chunk.done) continue;
                 long availableSize = chunk.to - chunk.from;
-                if (!chunk.recovered && availableSize > requestedSize) {
+                if (availableSize > requestedSize) {
                     Chunk remainder = new Chunk();
                     remainder.id = chunks.size();
                     remainder.from = chunk.from + requestedSize;
                     remainder.to = chunk.to;
+                    remainder.recovered = chunk.recovered;
+                    remainder.recoveredFromWorkerId = chunk.recoveredFromWorkerId;
+                    remainder.recoveryStartedMillis = chunk.recoveryStartedMillis;
                     chunk.to = remainder.from;
                     chunks.add(remainder);
                 }
                 chunk.assigned = true;
                 chunk.recovered = false;
-                chunk.ownerWorkerId = workerId;
+                chunk.ownerWorkerId = session.workerId;
                 chunk.generation++;
                 return chunk;
             }
