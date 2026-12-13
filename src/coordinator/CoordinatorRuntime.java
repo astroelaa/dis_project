@@ -48,7 +48,6 @@ final class CoordinatorRuntime {
         startFailureDetector();
         installShutdownHook();
         listen(port, total);
-        printResult();
     }
 
     private static long keyspaceSize(int alphabetSize, int length) {
@@ -114,6 +113,7 @@ final class CoordinatorRuntime {
         } catch (SocketException e) {
             if (!Coordinator.found.get() && !Coordinator.exhausted.get()) throw e;
         } finally {
+            if (Coordinator.found.get() || Coordinator.exhausted.get()) printResult();
             Coordinator.failureDetector.close();
             if (Coordinator.found.get() || Coordinator.exhausted.get()) {
                 closeWorkerSessions();
