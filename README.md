@@ -46,6 +46,8 @@ On any PC on the same network, open `http://192.168.1.50:50001` using PC 1's IP.
 
 The coordinator window should show workers connecting and chunks being assigned. Once any worker finds the password, the coordinator broadcasts `ABORT`; the workers stop their local search threads and exit.
 
+After a search finishes, the dashboard remains available for 30 seconds so you can capture the final status and worker table. The table keeps the latest details for every worker that joined, even after it disconnects; its health is shown as `DISCONNECTED`. The worker card shows **connected / seen** counts, for example `0 / 3` after all three workers finish. Press `Ctrl+C` in the coordinator terminal to close the dashboard sooner. You can change the capture period with `-Ddashboard.finishedGraceSeconds=60` before the class name, or set it to `0` to close immediately.
+
 ## How the program works
 
 1. The coordinator maps every candidate to an integer index from `0` through `N^L - 1`, where `N` is the character-set size and `L` is the password length.

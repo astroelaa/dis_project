@@ -115,11 +115,29 @@ final class CoordinatorRuntime {
             if (!Coordinator.found.get() && !Coordinator.exhausted.get()) throw e;
         } finally {
             Coordinator.failureDetector.close();
-            // Keep status available briefly so browser recorders can capture fast results.
-            if (Coordinator.found.get() || Coordinator.exhausted.get()) Thread.sleep(2500);
+            if (Coordinator.found.get() || Coordinator.exhausted.get()) {
+                closeWorkerSessions();
+                keepCompletedDashboardOpen();
+            }
             if (Coordinator.reportRecorder != null) Coordinator.reportRecorder.close();
             if (Coordinator.dashboardServer != null) Coordinator.dashboardServer.close();
-            for (Coordinator.WorkerSession session : Coordinator.workers.values()) session.close();
+            closeWorkerSessions();
+        }
+    }
+
+    private static void closeWorkerSessions() {
+        for (Coordinator.WorkerSession session : Coordinator.workers.values()) session.close();
+    }
+
+    private static void keepCompletedDashboardOpen() {
+        int seconds = Math.max(0, Integer.getInteger("dashboard.finishedGraceSeconds", 30));
+        if (seconds == 0) return;
+        System.out.println("Search finished. Dashboard stays available for " + seconds
+                + " seconds for screenshots and evidence; press Ctrl+C to close sooner.");
+        try {
+            Thread.sleep(seconds * 1000L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

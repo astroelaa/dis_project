@@ -64,6 +64,7 @@ public class Coordinator {
 
     static final List<Chunk> chunks = Collections.synchronizedList(new ArrayList<>());
     static final Map<String, WorkerSession> workers = new ConcurrentHashMap<>();
+    static final Map<String, WorkerSession> workerHistory = new ConcurrentHashMap<>();
     static final List<String> events = new CopyOnWriteArrayList<>();
     static final HeartbeatMonitor heartbeatMonitor = new HeartbeatMonitor();
     static final ChunkRecoveryManager recoveryManager = new ChunkRecoveryManager(chunks);

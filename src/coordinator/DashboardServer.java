@@ -58,7 +58,7 @@ public class DashboardServer implements AutoCloseable {
     #deviceForm label, #reportPanel label { display:block; color:#d4def4; font-size:12px; font-weight:650; margin-top:4px; }
     table { width: 100%; border-collapse: collapse; background: #151d35; }
     th, td { padding: 9px 10px; border-bottom: 1px solid #263457; text-align: left; }
-    .alive { color: #55d68b; } .suspected { color: #ffc857; } .failed { color: #ff6577; }
+    .alive { color: #55d68b; } .suspected { color: #ffc857; } .failed { color: #ff6577; } .disconnected { color: #9aa7c0; }
     progress { width: 100%; height: 18px; vertical-align: middle; }
     input, select, textarea, button { font: inherit; padding: 8px; margin: 4px 4px 4px 0; }
     input, select, textarea { color: #e8edf7; background: #0b1020; border: 1px solid #425174; border-radius: 5px; }
@@ -78,7 +78,7 @@ public class DashboardServer implements AutoCloseable {
   <p id="runInfo" class="muted"></p>
   <div class="grid">
     <div class="card"><div class="muted">Status</div><div id="status" class="metric">-</div></div>
-    <div class="card"><div class="muted">Workers</div><div id="workers" class="metric">0</div></div>
+    <div class="card"><div class="muted">Connected / seen workers</div><div id="workers" class="metric">0 / 0</div></div>
     <div class="card"><div class="muted">Aggregate throughput</div><div id="throughput" class="metric">0 H/s</div></div>
     <div class="card"><div class="muted">Keyspace searched</div><div id="percent" class="metric">0%</div></div>
     <div class="card"><div class="muted">Worker CPU threads</div><div id="totalCores" class="metric">0</div></div>
@@ -169,7 +169,7 @@ async function refresh(){
 
     document.getElementById('status').textContent=s.status;
     document.getElementById('runTag').textContent=s.classification+' · '+s.runId.slice(0,8);
-    document.getElementById('workers').textContent=s.workers.length;
+    document.getElementById('workers').textContent=s.workerCount+' / '+s.workers.length;
     document.getElementById('throughput').textContent=s.aggregateHashesPerSecond.toLocaleString()+ ' H/s';
     document.getElementById('percent').textContent=s.percentComplete.toFixed(2)+'%';
     document.getElementById('totalCores').textContent=s.totalCores;
@@ -218,7 +218,7 @@ setInterval(refresh,1000); refresh();
         json.append("\"targetChunkMillis\":").append(Coordinator.TARGET_CHUNK_MILLIS).append(',');
         json.append("\"keyspaceSize\":").append(keyspaceSize()).append(',');
         json.append("\"chunkCount\":").append(Coordinator.chunks.size()).append(',');
-        json.append("\"workerCount\":").append(Coordinator.workers.size()).append(',');
+        json.append("\"workerCount\":").append(connectedWorkerCount()).append(',');
         json.append("\"totalCores\":").append(totalCores()).append(',');
         json.append("\"activeChunks\":").append(activeChunks()).append(',');
         json.append("\"completedChunks\":").append(completedChunks()).append(',');
@@ -228,22 +228,22 @@ setInterval(refresh,1000); refresh();
         json.append("\"workers\":[");
 
         List<String> rows = new ArrayList<>();
-        synchronized (Coordinator.workers) {
-            for (Coordinator.WorkerSession worker : Coordinator.workers.values()) {
-                String health = Coordinator.heartbeatMonitor.getStatus(worker.workerId).name();
-                long heartbeatAge = Math.max(0,
-                        System.currentTimeMillis() - worker.lastHeartbeatMillis);
-                rows.add("{"
-                        + "\"name\":\"" + jsonEscape(worker.workerId) + "\","
-                        + "\"address\":\"" + jsonEscape(worker.socket.getRemoteSocketAddress().toString()) + "\","
-                        + "\"health\":\"" + health + "\","
-                        + "\"cores\":" + worker.cores + ","
-                        + "\"environment\":\"" + jsonEscape(worker.environment) + "\","
-                        + "\"hashesPerSecond\":" + worker.hashesPerSecond + ","
-                        + "\"activeChunkSize\":" + worker.activeChunkSize + ","
-                        + "\"lastHeartbeatMs\":" + heartbeatAge
-                        + "}");
-            }
+        for (Coordinator.WorkerSession worker : Coordinator.workerHistory.values()) {
+            boolean connected = Coordinator.workers.get(worker.workerId) == worker && !worker.closed.get();
+            String health = connected ? Coordinator.heartbeatMonitor.getStatus(worker.workerId).name() : "DISCONNECTED";
+            long heartbeatAge = Math.max(0,
+                    System.currentTimeMillis() - worker.lastHeartbeatMillis);
+            rows.add("{"
+                    + "\"name\":\"" + jsonEscape(worker.workerId) + "\","
+                    + "\"address\":\"" + jsonEscape(worker.socket.getRemoteSocketAddress().toString()) + "\","
+                    + "\"health\":\"" + health + "\","
+                    + "\"connected\":" + connected + ","
+                    + "\"cores\":" + worker.cores + ","
+                    + "\"environment\":\"" + jsonEscape(worker.environment) + "\","
+                    + "\"hashesPerSecond\":" + worker.hashesPerSecond + ","
+                    + "\"activeChunkSize\":" + worker.activeChunkSize + ","
+                    + "\"lastHeartbeatMs\":" + heartbeatAge
+                    + "}");
         }
         json.append(String.join(",", rows)).append("],\"events\":[");
         List<String> events = new ArrayList<>();
@@ -349,10 +349,20 @@ setInterval(refresh,1000); refresh();
 
     private long aggregateThroughput() {
         long total = 0;
-        for (Coordinator.WorkerSession worker : Coordinator.workers.values()) {
+        for (Coordinator.WorkerSession worker : reportingWorkers()) {
             total += worker.hashesPerSecond;
         }
         return total;
+    }
+
+    private List<Coordinator.WorkerSession> reportingWorkers() {
+        boolean finished = Coordinator.found.get() || Coordinator.exhausted.get();
+        return (finished ? Coordinator.workerHistory : Coordinator.workers).values().stream()
+                .filter(worker -> finished || !worker.closed.get()).toList();
+    }
+
+    private int connectedWorkerCount() {
+        return (int) Coordinator.workers.values().stream().filter(worker -> !worker.closed.get()).count();
     }
 
     long keyspaceSize() {
@@ -366,7 +376,7 @@ setInterval(refresh,1000); refresh();
 
     private long totalCores() {
         long total = 0;
-        for (Coordinator.WorkerSession worker : Coordinator.workers.values()) total += worker.cores;
+        for (Coordinator.WorkerSession worker : reportingWorkers()) total += worker.cores;
         return total;
     }
 

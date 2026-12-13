@@ -41,6 +41,7 @@ final class CoordinatorProtocol {
                 if (registered) {
                     Coordinator.heartbeatMonitor.register(workerId);
                     Coordinator.workers.put(workerId, session);
+                    Coordinator.workerHistory.put(workerId, session);
                 }
             }
             if (!registered) {
