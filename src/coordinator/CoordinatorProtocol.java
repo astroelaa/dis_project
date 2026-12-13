@@ -240,6 +240,9 @@ final class CoordinatorProtocol {
                 if (cores < 1 || hashesPerSecond < 0 || activeChunkId < -1 || chunkProgress < 0) return;
                 session.cores = cores;
                 session.hashesPerSecond = hashesPerSecond;
+                if (activeChunkId >= 0 && hashesPerSecond > 0) {
+                    session.lastMeasuredHashesPerSecond = hashesPerSecond;
+                }
                 session.activeChunkId = activeChunkId;
                 session.chunkProgress = chunkProgress;
                 session.lastHeartbeatMillis = System.currentTimeMillis();

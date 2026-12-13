@@ -40,6 +40,7 @@ public class Coordinator {
         final AtomicBoolean closed = new AtomicBoolean(false);
         volatile int cores = 0;
         volatile long hashesPerSecond = 0;
+        volatile long lastMeasuredHashesPerSecond = 0;
         volatile long lastHeartbeatMillis = System.currentTimeMillis();
         volatile long activeChunkId = -1;
         volatile long chunkProgress = 0;
@@ -126,8 +127,8 @@ public class Coordinator {
     }
 
     private static long recommendedChunkSize(WorkerSession worker) {
-        if (worker == null || worker.hashesPerSecond <= 0) return MIN_CHUNK_SIZE;
-        long targetSize = (long) (worker.hashesPerSecond * (TARGET_CHUNK_MILLIS / 1000.0));
+        if (worker == null || worker.lastMeasuredHashesPerSecond <= 0) return MIN_CHUNK_SIZE;
+        long targetSize = (long) (worker.lastMeasuredHashesPerSecond * (TARGET_CHUNK_MILLIS / 1000.0));
         return Math.max(MIN_CHUNK_SIZE, Math.min(CHUNK_SIZE, targetSize));
     }
 
