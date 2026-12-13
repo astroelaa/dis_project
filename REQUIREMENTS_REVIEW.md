@@ -49,6 +49,8 @@ Post-fix local checks passed: all four standard vectors; stale-generation verifi
 
 Focused local regression checks passed: a replaced session with the same worker ID could not reserve a chunk; stale heartbeats could not alter the replacement's metrics; a delayed timeout callback did not fail a worker with a fresh heartbeat; and a genuinely timed-out worker still had its active range recovered. A simulated worker at 500 H/s received a 1,000-candidate prefix of a recovered range; a 200,000 H/s worker received a 400,000-candidate prefix of the remainder; and the tail stayed contiguous with recovery metadata preserved. All four standard length-5 vectors also passed. These are local checks, not real-phone or physical-cluster performance measurements. Test harnesses were temporary; the repository still has no committed automated test suite.
 
+The dashboard's device-form submission contained an incorrectly escaped newline in the embedded JavaScript text block, which stopped the page script from running and left live metrics at their placeholders. The newline is now escaped for JavaScript. A JDK 17 compile, live `/api/status` request, HTTP 200 dashboard response, and JavaScript syntax check passed locally.
+
 ## Refactor scope
 
 The coordinator source is divided into `Coordinator.java` (shared state and chunk scheduling), `CoordinatorRuntime.java` (arguments and server lifecycle), and `CoordinatorProtocol.java` (worker protocol and search events). The launch class remains `coordinator.Coordinator`; the command-line format, network messages, dashboard API, and report data format are unchanged.

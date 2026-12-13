@@ -155,7 +155,7 @@ async function saveDevice(){
   const ids=['deviceId','deviceRole','deviceModel','deviceProcessor','deviceCores','deviceMemory','deviceOS'];
   const details=ids.map(id=>document.getElementById(id).value.trim());
   if(details.some(value=>!value)){document.getElementById('saveMessage').textContent='Fill in all device fields before saving.';return}
-  const response=await fetch('/api/report/device',{method:'POST',headers:{'Content-Type':'text/plain; charset=utf-8'},body:details.join('\n')});
+  const response=await fetch('/api/report/device',{method:'POST',headers:{'Content-Type':'text/plain; charset=utf-8'},body:details.join('\\n')});
   document.getElementById('saveMessage').textContent=response.ok?'Device details saved to this run.':'Could not save device details.';
 }
 async function refresh(){
