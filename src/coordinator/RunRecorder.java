@@ -140,6 +140,7 @@ public final class RunRecorder implements AutoCloseable {
             put(zip, "runs.jsonl", jsonl);
             put(zip, "samples.csv", Files.exists(CSV) ? Files.readAllBytes(CSV) : new byte[0]);
             put(zip, "README.md", markdown.getBytes(StandardCharsets.UTF_8));
+            put(zip, "speedup-chart.svg", speedupChart(jsonl).getBytes(StandardCharsets.UTF_8));
         }
         return bytes.toByteArray();
     }
@@ -171,6 +172,7 @@ public final class RunRecorder implements AutoCloseable {
         appendChunkMeasurements(report, starts, ends);
         appendObservedAssignmentSizes(report, lines, starts);
         appendDeviceSpecifications(report, lines);
+        appendProtocolExplanation(report, lines, starts);
         report.append("\n## Raw evidence\n\n```jsonl\n").append(new String(content, StandardCharsets.UTF_8)).append("```\n");
         return report.toString();
     }
@@ -264,6 +266,7 @@ public final class RunRecorder implements AutoCloseable {
         }
         if (groups.isEmpty()) return;
         report.append("\n## Exhaustion results by configured chunk range\n\nCompare rows only when the alphabet, length, hash, and physical hardware were kept the same. Adaptive runs use a range; fixed-size runs set the minimum and maximum to the same value.\n\n")
+                .append("**Trade-off to discuss:** Smaller fixed chunks create more assignment messages, but limit how much unfinished work can remain with a slower worker near the end. Larger chunks reduce assignment overhead, but may increase end-of-search waiting on slower workers. Compare each row's measured elapsed time and assignment count; the best size depends on the measured devices and network.\n\n")
                 .append("| Minimum-maximum candidates | Setup label | Search configuration | Runs | Mean elapsed (s) | Mean assignments |\n|---:|---|---|---:|---:|---:|\n");
         for (Map.Entry<String, List<double[]>> entry : groups.entrySet()) {
             double elapsed = entry.getValue().stream().mapToDouble(value -> value[0]).average().orElse(0);
@@ -310,6 +313,86 @@ public final class RunRecorder implements AutoCloseable {
                         .append(String.format(java.util.Locale.ROOT, "%.2f", mean)).append(" | ").append(speedup).append(" |\n");
             }
         }
+    }
+
+    private static String speedupChart(byte[] content) {
+        String[] lines = new String(content, StandardCharsets.UTF_8).split("\\R");
+        Map<String, String> starts = new LinkedHashMap<>(), ends = new LinkedHashMap<>();
+        for (String line : lines) {
+            String id = string(line, "runId");
+            if ("START".equals(string(line, "type"))) starts.put(id, line);
+            if ("END".equals(string(line, "type"))) ends.put(id, line);
+        }
+        Map<String, Map<Integer, List<Double>>> groups = new java.util.TreeMap<>();
+        for (Map.Entry<String, String> entry : ends.entrySet()) {
+            String end = entry.getValue(), start = starts.get(entry.getKey());
+            if (start == null || !"EXHAUSTED".equals(string(end, "status"))) continue;
+            Matcher label = Pattern.compile("(?i)^\\s*(\\d+)\\s*(?:physical\\s+)?(?:compute\\s+)?devices?\\b.*")
+                    .matcher(string(end, "label"));
+            if (!label.matches()) continue;
+            groups.computeIfAbsent(searchConfiguration(start), ignored -> new java.util.TreeMap<>())
+                    .computeIfAbsent(Integer.parseInt(label.group(1)), ignored -> new ArrayList<>())
+                    .add(Double.parseDouble(number(end, "elapsedSeconds")));
+        }
+        List<Map.Entry<String, Map<Integer, List<Double>>>> chartGroups = groups.entrySet().stream()
+                .filter(group -> group.getValue().containsKey(1)).toList();
+        int height = 100 + chartGroups.stream().mapToInt(group -> 50 + group.getValue().size() * 34).sum();
+        StringBuilder svg = new StringBuilder("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"")
+                .append(height).append("\" viewBox=\"0 0 1000 ").append(height)
+                .append("\"><style>text{font:15px Arial,sans-serif;fill:#172033}.title{font-size:23px;font-weight:bold}.bar{fill:#3976d2}</style><rect width=\"100%\" height=\"100%\" fill=\"white\"/><text x=\"24\" y=\"38\" class=\"title\">Physical-device speedup</text>");
+        if (chartGroups.isEmpty()) {
+            svg.append("<text x=\"24\" y=\"82\">No matching completed exhaustion runs with a 1-device baseline are recorded.</text>");
+        } else {
+            int y = 78;
+            for (Map.Entry<String, Map<Integer, List<Double>>> group : chartGroups) {
+                double base = group.getValue().get(1).stream().mapToDouble(Double::doubleValue).average().orElse(0);
+                double maxSpeedup = group.getValue().values().stream().mapToDouble(times -> {
+                    double mean = times.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+                    return mean > 0 ? base / mean : 1;
+                }).max().orElse(1);
+                svg.append("<text x=\"24\" y=\"").append(y).append("\">Configuration: ")
+                        .append(xmlEscape(group.getKey())).append("</text>");
+                y += 20;
+                for (Map.Entry<Integer, List<Double>> run : group.getValue().entrySet()) {
+                    double mean = run.getValue().stream().mapToDouble(Double::doubleValue).average().orElse(0);
+                    double speedup = mean > 0 ? base / mean : 0;
+                    int width = (int) Math.max(1, 620 * speedup / Math.max(1, maxSpeedup));
+                    svg.append("<text x=\"24\" y=\"").append(y + 17).append("\">").append(run.getKey()).append(" device(s)</text>")
+                            .append("<rect class=\"bar\" x=\"145\" y=\"").append(y).append("\" width=\"")
+                            .append(width).append("\" height=\"22\" rx=\"4\"/><text x=\"").append(155 + width)
+                            .append("\" y=\"").append(y + 17).append("\">")
+                            .append(String.format(java.util.Locale.ROOT, "%.2fx", speedup)).append("</text>");
+                    y += 34;
+                }
+                y += 28;
+            }
+        }
+        return svg.append("</svg>").toString();
+    }
+
+    private static String xmlEscape(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    private static void appendProtocolExplanation(StringBuilder report, String[] lines,
+                                                  Map<String, String> starts) {
+        report.append("\n## Architecture notes for the report\n\n")
+                .append("**Fault recovery:** The coordinator detects a worker disconnect or missed-heartbeat timeout, returns that worker's unfinished range to the queue, and assigns it again with a higher generation number. Results from an older generation are rejected. Use the event records below as evidence, and identify physical-device tests only when they were actually run on physical devices.\n\n")
+                .append("**Global cancellation:** After verifying a match, the coordinator broadcasts `ABORT`. Workers set their shared cancellation flag, stop local hashing threads, and send `ABORT_ACK`. The coordinator logs its measured time from broadcast for each acknowledgement; compare every connected worker's time with the one-second requirement.\n\n")
+                .append("### Recorded recovery and cancellation events\n\n");
+        boolean any = false;
+        for (String line : lines) {
+            if (!"EVENT".equals(string(line, "type"))) continue;
+            String event = string(line, "event");
+            if (!event.contains(" failed (") && !event.contains("recoveredFrom=")
+                    && !event.startsWith("ABORT_ACK") && !event.contains("ABORT broadcast")) continue;
+            String start = starts.get(string(line, "runId"));
+            String label = start == null ? "" : string(start, "label");
+            report.append("- ").append(label.isBlank() ? string(line, "runId") : label)
+                    .append(": ").append(event).append('\n');
+            any = true;
+        }
+        if (!any) report.append("No recovery or cancellation events have been recorded yet.\n");
     }
 
     private static String searchConfiguration(String start) {
